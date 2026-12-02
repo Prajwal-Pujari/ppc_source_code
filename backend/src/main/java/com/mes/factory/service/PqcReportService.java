@@ -345,6 +345,10 @@ public class PqcReportService {
                     .operationCode(opCode)
                     .operationStatus(op.getStatus() != null ? op.getStatus().name() : "PENDING")
                     .sequenceOrder(op.getSequenceOrder())
+                    .machineId(op.getMachineMaster() != null ? op.getMachineMaster().getId() : null)
+                    .machineName(op.getMachineMaster() != null ? op.getMachineMaster().getMachineName() : null)
+                    .machineCode(op.getMachineMaster() != null ? op.getMachineMaster().getMachineCode() : null)
+                    .allocatedQuantity(op.getAllocatedQuantity() != null ? op.getAllocatedQuantity() : gauge.getBatchQuantity())
                     .batches(batchDtos)
                     .configuredParameters(configuredParams)
                     .build());

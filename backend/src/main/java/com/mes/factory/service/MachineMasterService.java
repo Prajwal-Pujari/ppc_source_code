@@ -104,15 +104,13 @@ public class MachineMasterService {
         java.util.Map<String, String> gaugeOpStatusMap = new java.util.HashMap<>();
         for (com.mes.factory.entity.postgres.GaugeOperation go : allGaugeOps) {
             if (go.getGauge() != null && go.getGauge().getPoLineItem() != null && go.getOperationMaster() != null) {
-                String key = go.getGauge().getPoLineItem().getId() + "-" + go.getOperationMaster().getId();
-                // If there are multiple, we only consider it completed if ALL are completed. 
-                // But for simplicity and based on current domain, we just take the latest status.
-                // Actually, let's only mark it completed if it's COMPLETED, otherwise IN_PROGRESS/PENDING.
-                String existing = gaugeOpStatusMap.get(key);
+                String machinePart = go.getMachineMaster() != null ? go.getMachineMaster().getId().toString() : "NONE";
+                String machineKey = go.getGauge().getPoLineItem().getId() + "-" + go.getOperationMaster().getId() + "-" + machinePart;
+                String existing = gaugeOpStatusMap.get(machineKey);
                 if (existing == null || !"COMPLETED".equals(go.getStatus().name())) {
-                    gaugeOpStatusMap.put(key, go.getStatus().name());
+                    gaugeOpStatusMap.put(machineKey, go.getStatus().name());
                 } else if ("COMPLETED".equals(go.getStatus().name()) && "COMPLETED".equals(existing)) {
-                    gaugeOpStatusMap.put(key, "COMPLETED");
+                    gaugeOpStatusMap.put(machineKey, "COMPLETED");
                 }
             }
         }
@@ -138,60 +136,80 @@ public class MachineMasterService {
             
             java.time.LocalDate poStartDate = po.getOrderDate() != null ? po.getOrderDate() : today;
 
+            // Group operations by sequenceOrder so split machines on the same operation run in parallel
+            java.util.TreeMap<Integer, List<com.mes.factory.entity.postgres.PoLineItemOperation>> opsBySeq = new java.util.TreeMap<>();
+            for (com.mes.factory.entity.postgres.PoLineItemOperation op : lineItemOps) {
+                opsBySeq.computeIfAbsent(op.getSequenceOrder(), k -> new java.util.ArrayList<>()).add(op);
+            }
+
             // Track continuous production flow: all operations start simultaneously as parts flow
             int prevRunningDays = 0;
 
-            for (com.mes.factory.entity.postgres.PoLineItemOperation op : lineItemOps) {
-                int quantity = op.getPoLineItem().getQuantity() != null ? op.getPoLineItem().getQuantity() : 0;
-                double cycleTimeMins = op.getCycleTimeMins() != null ? op.getCycleTimeMins().doubleValue() : 0.0;
-                double setupMins = op.getSetupTimeMins() != null ? op.getSetupTimeMins().doubleValue() : 0.0;
-                double totalOperationMins = (quantity * cycleTimeMins) + setupMins;
-                
-                int daysNeeded = (int) Math.ceil(totalOperationMins / workingMins);
-                if (daysNeeded < 1 && (quantity > 0 || totalOperationMins > 0)) {
-                    daysNeeded = 1;
-                }
-                
-                // Downstream operations process parts as they flow from upstream operations,
-                // so operations run concurrently and continue as long as upstream is running or its own processing requires.
-                int runningDays = Math.max(daysNeeded, prevRunningDays);
-                if (runningDays < 1) {
-                    runningDays = 1;
-                }
-                prevRunningDays = runningDays;
+            for (List<com.mes.factory.entity.postgres.PoLineItemOperation> parallelOps : opsBySeq.values()) {
+                int stepMaxRunningDays = prevRunningDays;
 
-                String opKey = op.getPoLineItem().getId() + "-" + op.getOperationMaster().getId();
-                String actualStatus = gaugeOpStatusMap.get(opKey);
-                
-                boolean isOpCompleted = isPoCompleted || "COMPLETED".equals(actualStatus);
-                
-                // Operations start simultaneously from the PO start date (or today if pending/upcoming)
-                java.time.LocalDate startDate = poStartDate;
-                if (op.getSetupCompletedAt() != null) {
-                    startDate = op.getSetupCompletedAt().toLocalDate();
-                } else if (!isPoCompleted && !isOpCompleted && startDate.isBefore(today)) {
-                    startDate = today;
-                }
+                for (com.mes.factory.entity.postgres.PoLineItemOperation op : parallelOps) {
+                    int quantity = op.getAllocatedQuantity() != null
+                            ? op.getAllocatedQuantity()
+                            : (op.getPoLineItem().getQuantity() != null ? op.getPoLineItem().getQuantity() : 0);
+                    double cycleTimeMins = op.getCycleTimeMins() != null ? op.getCycleTimeMins().doubleValue() : 0.0;
+                    double setupMins = op.getSetupTimeMins() != null ? op.getSetupTimeMins().doubleValue() : 0.0;
+                    double totalOperationMins = (quantity * cycleTimeMins) + setupMins;
 
-                java.time.LocalDate endDate = startDate.plusDays(runningDays);
-
-                if (!isPoCompleted && !isOpCompleted) {
-                    if (endDate.isBefore(today)) {
-                        endDate = today;
+                    int daysNeeded = (int) Math.ceil(totalOperationMins / workingMins);
+                    if (daysNeeded < 1 && (quantity > 0 || totalOperationMins > 0)) {
+                        daysNeeded = 1;
                     }
+
+                    // Downstream operations process parts as they flow from upstream operations,
+                    // while split machines in the same step run in parallel with their split quantities.
+                    int runningDays = Math.max(daysNeeded, prevRunningDays);
+                    if (runningDays < 1) {
+                        runningDays = 1;
+                    }
+                    if (runningDays > stepMaxRunningDays) {
+                        stepMaxRunningDays = runningDays;
+                    }
+
+                    String opKey = op.getPoLineItem().getId() + "-" + op.getOperationMaster().getId() + "-" + op.getMachineMaster().getId();
+                    String actualStatus = gaugeOpStatusMap.get(opKey);
+                    if (actualStatus == null) {
+                        actualStatus = gaugeOpStatusMap.get(op.getPoLineItem().getId() + "-" + op.getOperationMaster().getId() + "-NONE");
+                    }
+
+                    boolean isOpCompleted = isPoCompleted || "COMPLETED".equals(actualStatus);
+
+                    // Operations start simultaneously from the PO start date (or today if pending/upcoming)
+                    java.time.LocalDate startDate = poStartDate;
+                    if (op.getSetupCompletedAt() != null) {
+                        startDate = op.getSetupCompletedAt().toLocalDate();
+                    } else if (!isPoCompleted && !isOpCompleted && startDate.isBefore(today)) {
+                        startDate = today;
+                    }
+
+                    java.time.LocalDate endDate = startDate.plusDays(runningDays);
+
+                    if (!isPoCompleted && !isOpCompleted) {
+                        if (endDate.isBefore(today)) {
+                            endDate = today;
+                        }
+                    }
+
+                    events.add(com.mes.factory.dto.MachineScheduleEventDto.builder()
+                            .machineId(op.getMachineMaster().getId())
+                            .machineName(op.getMachineMaster().getMachineName())
+                            .poNumber(po.getPoNumber())
+                            .partName(op.getPoLineItem().getGaugeMaster() != null ? op.getPoLineItem().getGaugeMaster().getGaugeTypeName() : "Unknown")
+                            .operationName(op.getOperationMaster().getOperationName())
+                            .startDate(startDate)
+                            .endDate(endDate)
+                            .isCompleted(isOpCompleted)
+                            .poStatus(po.getStatus() != null ? po.getStatus().name() : null)
+                            .allocatedQuantity(quantity)
+                            .build());
                 }
-                
-                events.add(com.mes.factory.dto.MachineScheduleEventDto.builder()
-                        .machineId(op.getMachineMaster().getId())
-                        .machineName(op.getMachineMaster().getMachineName())
-                        .poNumber(po.getPoNumber())
-                        .partName(op.getPoLineItem().getGaugeMaster() != null ? op.getPoLineItem().getGaugeMaster().getGaugeTypeName() : "Unknown")
-                        .operationName(op.getOperationMaster().getOperationName())
-                        .startDate(startDate)
-                        .endDate(endDate)
-                        .isCompleted(isOpCompleted)
-                        .poStatus(po.getStatus() != null ? po.getStatus().name() : null)
-                        .build());
+
+                prevRunningDays = stepMaxRunningDays;
             }
         }
         

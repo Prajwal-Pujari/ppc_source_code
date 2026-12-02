@@ -21,6 +21,7 @@ public class PoLineItemOperationResponse {
     private Integer sequenceOrder;
     private Boolean isMandatory;
     private BigDecimal cycleTimeMins;
+    private Integer allocatedQuantity;
     
     private MachineMasterInfo machineMaster;
 

@@ -213,7 +213,7 @@ export function InspectorLiveEntryPage() {
     enabled: !!selectedOpId,
   });
 
-  const totalTarget = progress?.plannedQty || selectedOp?.gauge?.batchQuantity || 0;
+  const totalTarget = progress?.plannedQty || selectedOp?.allocatedQuantity || selectedOp?.gauge?.batchQuantity || 0;
   const totalPassed = progress?.totalPassedQty || 0;
   const totalInspected = progress?.totalActualQty || 0;
   const remaining = Math.max(0, totalTarget - totalPassed);
@@ -963,7 +963,7 @@ export function InspectorLiveEntryPage() {
               <div>
                 <label className="il-data-label" style={{ display: 'block', marginBottom: 4, color: 'var(--ash)', textTransform: 'uppercase', fontSize: '0.6875rem' }}>Target</label>
                 <div className="il-input" style={{ background: 'var(--warm-white)', cursor: 'default', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
-                  {selectedOp?.gauge?.batchQuantity || 0}
+                  {totalTarget}
                 </div>
               </div>
               <div>
@@ -1918,6 +1918,11 @@ export function InspectorLiveEntryPage() {
                       <span className="il-data-label" style={{ color: 'var(--ash)' }}>{selectedOp.gauge?.serialNumber}</span>
                       <ChevronRight size={14} style={{ color: 'var(--warm-gray)' }} />
                       <span className="il-body-md" style={{ fontWeight: 700, color: 'var(--charcoal)' }}>{selectedOp.operationName}</span>
+                      {selectedOp.machineMaster?.machineName && (
+                        <span className="il-chip" style={{ fontSize: 11, fontWeight: 700, padding: '2px 8px', background: '#eff6ff', color: '#1d4ed8', border: '1px solid #bfdbfe' }}>
+                          {selectedOp.machineMaster.machineName}{selectedOp.machineMaster.machineCode ? ` (${selectedOp.machineMaster.machineCode})` : ''}
+                        </span>
+                      )}
                     </div>
                     <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginTop: 4 }}>
                       <h1 className="il-headline-lg" style={{ margin: 0, color: 'var(--charcoal)', wordBreak: 'break-word' }}>
@@ -2171,7 +2176,7 @@ export function InspectorLiveEntryPage() {
 function OperationCard({ op, isSelected, selectedProgress, onClick }: { op: GaugeOperation; isSelected: boolean; selectedProgress?: CompletionProgress; onClick: () => void }) {
   const prog = isSelected ? selectedProgress : undefined;
 
-  const target = prog?.plannedQty || op.gauge?.batchQuantity || 0;
+  const target = prog?.plannedQty || op.allocatedQuantity || op.gauge?.batchQuantity || 0;
   const passed = prog?.totalPassedQty || 0;
   const pct = target > 0 ? Math.min(100, Math.round((passed / target) * 100)) : 0;
   const rem = Math.max(0, target - passed);
@@ -2202,6 +2207,16 @@ function OperationCard({ op, isSelected, selectedProgress, onClick }: { op: Gaug
       <h4 className="il-body-lg il-q-card-name" style={{ margin: '0 0 4px', paddingLeft: isSelected ? 8 : 0, color: 'var(--charcoal)' }}>
         {op.operationName}
       </h4>
+      {op.machineMaster?.machineName && (
+        <div style={{ paddingLeft: isSelected ? 8 : 0, marginBottom: 4 }}>
+          <span style={{
+            display: 'inline-block', fontSize: 10, fontWeight: 700, padding: '2px 7px', borderRadius: 6,
+            background: '#eff6ff', color: '#1d4ed8', border: '1px solid #bfdbfe',
+          }}>
+            Machine: {op.machineMaster.machineName}{op.machineMaster.machineCode ? ` (${op.machineMaster.machineCode})` : ''}
+          </span>
+        </div>
+      )}
       {custName && (
         <span className="il-label-sm" style={{ display: 'block', paddingLeft: isSelected ? 8 : 0, color: 'var(--warm-gray)', marginBottom: 8 }}>
           {custName}

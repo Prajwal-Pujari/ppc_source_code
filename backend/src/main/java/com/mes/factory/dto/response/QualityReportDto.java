@@ -59,6 +59,10 @@ public class QualityReportDto {
         private String operationCode;
         private String operationStatus;
         private Integer sequenceOrder;
+        private UUID machineId;
+        private String machineName;
+        private String machineCode;
+        private Integer allocatedQuantity;
         private List<BatchLogDto> batches;
         private List<MeasurementDto> configuredParameters;
     }

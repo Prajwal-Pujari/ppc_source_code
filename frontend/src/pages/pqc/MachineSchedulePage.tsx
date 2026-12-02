@@ -291,8 +291,8 @@ export default function MachineSchedulePage() {
                                       }
                                       
                                       return (
-                                        <div key={idx} style={{ padding: '3px 6px', background: bgColor, borderRadius: 4, borderLeft: `2px solid ${borderColor}`, fontSize: 10, color: textColor, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis', flexShrink: 0 }} title={`${e.machineName} - ${e.operationName} (${e.partName})`}>
-                                          <strong>{e.machineName}</strong> {isDone && <span style={{fontSize: 9, fontWeight: 600, color: '#047857'}}>(Done)</span>} <span style={{color: isDone ? '#10B981' : 'var(--slate)'}}>{e.operationName ? `[${e.operationName}]` : e.partName}</span>
+                                        <div key={idx} style={{ padding: '3px 6px', background: bgColor, borderRadius: 4, borderLeft: `2px solid ${borderColor}`, fontSize: 10, color: textColor, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis', flexShrink: 0 }} title={`${e.machineName} - ${e.operationName} (${e.partName})${e.allocatedQuantity ? ` • ${e.allocatedQuantity} pcs` : ''}`}>
+                                          <strong>{e.machineName}</strong> {isDone && <span style={{fontSize: 9, fontWeight: 600, color: '#047857'}}>(Done)</span>} <span style={{color: isDone ? '#10B981' : 'var(--slate)'}}>{e.operationName ? `[${e.operationName}]` : e.partName}{e.allocatedQuantity ? ` · ${e.allocatedQuantity} pcs` : ''}</span>
                                         </div>
                                       );
                                     })}
@@ -488,7 +488,7 @@ export default function MachineSchedulePage() {
                       <strong>Operation:</strong> {e.operationName}
                     </div>
                     <div style={{ fontSize: 12, color: 'var(--ash)' }}>
-                      <strong>Part:</strong> {e.partName}
+                      <strong>Part:</strong> {e.partName}{e.allocatedQuantity ? ` • Split Qty: ${e.allocatedQuantity} pcs` : ''}
                     </div>
                   </div>
                 );

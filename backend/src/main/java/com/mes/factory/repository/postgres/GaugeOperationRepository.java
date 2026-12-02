@@ -74,6 +74,7 @@ public interface GaugeOperationRepository extends JpaRepository<GaugeOperation, 
            "LEFT JOIN FETCH g.poLineItem li " +
            "LEFT JOIN FETCH g.gaugeMaster gm " +
            "LEFT JOIN FETCH go.operationMaster om " +
+           "LEFT JOIN FETCH go.machineMaster mm " +
            "WHERE g.factory.id = :factoryId " +
            "AND go.status IN :statuses " +
            "ORDER BY g.serialNumber, go.sequenceOrder")
@@ -90,6 +91,7 @@ public interface GaugeOperationRepository extends JpaRepository<GaugeOperation, 
            "LEFT JOIN FETCH poOps.operationMaster pom " +
            "LEFT JOIN FETCH g.gaugeMaster gm " +
            "LEFT JOIN FETCH go.operationMaster om " +
+           "LEFT JOIN FETCH go.machineMaster mm " +
            "WHERE go.assignedTo.id = :workerId AND go.status IN :statuses " +
            "ORDER BY g.serialNumber, go.sequenceOrder")
     List<GaugeOperation> findWorkerTasksWithRelations(@Param("workerId") UUID workerId, @Param("statuses") List<OperationStatus> statuses);
@@ -104,6 +106,7 @@ public interface GaugeOperationRepository extends JpaRepository<GaugeOperation, 
            "LEFT JOIN FETCH poOps.operationMaster pom " +
            "LEFT JOIN FETCH g.gaugeMaster gm " +
            "LEFT JOIN FETCH go.operationMaster om " +
+           "LEFT JOIN FETCH go.machineMaster mm " +
            "WHERE g.factory.id = :factoryId " +
            "AND go.status IN :statuses " +
            "AND po.status IN ('CONFIRMED', 'IN_PROGRESS') " +

@@ -63,9 +63,11 @@ export default function PqcSetupReportDashboard() {
   }, [pos, searchTerm, expandedPoId]);
 
   const [activeSubReport, setActiveSubReport] = useState<string>('ALL');
+  const [selectedMachineFilter, setSelectedMachineFilter] = useState<string>('ALL');
 
   useEffect(() => {
     setActiveSubReport('ALL');
+    setSelectedMachineFilter('ALL');
   }, [selectedGaugeId]);
 
   // Fetch report for the selected part / product
@@ -78,6 +80,25 @@ export default function PqcSetupReportDashboard() {
     enabled: !!selectedGaugeId,
     retry: 1,
   });
+
+  const reportMachines = React.useMemo(() => {
+    if (!reportData?.operations) return [];
+    const map = new Map<string, { key: string; name: string; code?: string; allocatedQuantity?: number }>();
+    reportData.operations.forEach((op) => {
+      if (op.machineId || op.machineName) {
+        const key = op.machineId || op.machineName!;
+        if (!map.has(key)) {
+          map.set(key, {
+            key,
+            name: op.machineName || op.machineCode || 'Machine',
+            code: op.machineCode,
+            allocatedQuantity: op.allocatedQuantity,
+          });
+        }
+      }
+    });
+    return Array.from(map.values());
+  }, [reportData]);
 
   const subReports = React.useMemo(() => {
     if (!reportData?.operations) return [];
@@ -501,6 +522,40 @@ export default function PqcSetupReportDashboard() {
               {/* Report document */}
               <div style={{ background: '#f8f9fa', padding: '24px', width: '100%', overflowX: 'auto' }}>
 
+                {/* Per-Machine Setup Report Selector (for multi-machine split POs) */}
+                {reportMachines.length > 1 && (
+                  <div className="hide-on-print" style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap', marginBottom: 14, width: '100%', maxWidth: '210mm' }}>
+                    <span style={{ fontSize: 12, fontWeight: 700, color: 'var(--slate)', textTransform: 'uppercase', letterSpacing: '0.04em' }}>
+                      Machine Setup Report:
+                    </span>
+                    <button
+                      onClick={() => setSelectedMachineFilter('ALL')}
+                      style={{
+                        padding: '6px 14px', borderRadius: 20, border: '1px solid #1d4ed8',
+                        background: selectedMachineFilter === 'ALL' ? '#1d4ed8' : 'white',
+                        color: selectedMachineFilter === 'ALL' ? 'white' : '#1d4ed8',
+                        cursor: 'pointer', fontWeight: 600, fontSize: 12
+                      }}
+                    >
+                      All Machines ({reportMachines.length})
+                    </button>
+                    {reportMachines.map(m => (
+                      <button
+                        key={m.key}
+                        onClick={() => setSelectedMachineFilter(m.key)}
+                        style={{
+                          padding: '6px 14px', borderRadius: 20, border: '1px solid #1d4ed8',
+                          background: selectedMachineFilter === m.key ? '#1d4ed8' : 'white',
+                          color: selectedMachineFilter === m.key ? 'white' : '#1d4ed8',
+                          cursor: 'pointer', fontWeight: 600, fontSize: 12
+                        }}
+                      >
+                        {m.name}{m.code ? ` (${m.code})` : ''}{m.allocatedQuantity ? ` · ${m.allocatedQuantity} pcs` : ''}
+                      </button>
+                    ))}
+                  </div>
+                )}
+
                 {/* Report Tabs / Buttons */}
                 {subReports.length > 0 && (
                   <div className="hide-on-print" style={{ display: 'flex', gap: 10, flexWrap: 'wrap', marginBottom: 20, width: '100%', maxWidth: '210mm' }}>
@@ -540,7 +595,7 @@ export default function PqcSetupReportDashboard() {
                   boxShadow: '0 6px 24px rgba(28,26,24,0.07)', border: '1px solid var(--silk)',
                   minHeight: 800, width: 'max-content', minWidth: '100%',
                 }}>
-                  <SetupReportView gaugeId={selectedGaugeId!} />
+                  <SetupReportView gaugeId={selectedGaugeId!} machineFilter={selectedMachineFilter} />
                 </div>
               </div>
             </div>

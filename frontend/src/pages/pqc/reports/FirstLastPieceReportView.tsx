@@ -8,6 +8,7 @@ interface FirstLastPieceReportViewProps {
   gaugeData?: any;
   hideIfEmpty?: boolean;
   subReportFilter?: 'ALL' | 'FIRST_PIECE' | 'LAST_PIECE';
+  machineFilter?: string;
 }
 
 export default function FirstLastPieceReportView({
@@ -15,6 +16,7 @@ export default function FirstLastPieceReportView({
   gaugeData,
   hideIfEmpty = false,
   subReportFilter = 'ALL',
+  machineFilter = 'ALL',
 }: FirstLastPieceReportViewProps) {
   // Fetch piece inspection logs for this gauge
   const { data: response, isLoading, error } = useQuery({
@@ -25,11 +27,18 @@ export default function FirstLastPieceReportView({
 
   const rawLogs: any[] = response?.data || [];
 
-  // Filter logs by sub-report if requested
+  // Filter logs by sub-report and machine if requested
   const logs = React.useMemo(() => {
-    if (subReportFilter === 'ALL') return rawLogs;
-    return rawLogs.filter((l) => l.inspectionType === subReportFilter);
-  }, [rawLogs, subReportFilter]);
+    return rawLogs.filter((l) => {
+      if (subReportFilter !== 'ALL' && l.inspectionType !== subReportFilter) return false;
+      if (machineFilter && machineFilter !== 'ALL') {
+        const logMachineId = l.machine?.id || l.gaugeOperation?.machineMaster?.id;
+        const logMachineName = l.machine?.machineName || l.machine?.name || l.gaugeOperation?.machineMaster?.machineName;
+        if (logMachineId !== machineFilter && logMachineName !== machineFilter) return false;
+      }
+      return true;
+    });
+  }, [rawLogs, subReportFilter, machineFilter]);
 
   if (isLoading) {
     if (hideIfEmpty) return null;

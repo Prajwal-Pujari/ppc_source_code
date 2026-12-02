@@ -101,14 +101,42 @@ public ResponseEntity<ApiResponse<List<PoLineItemResponse>>> getPOLineItems(@Pat
     @PreAuthorize("hasAnyRole('ADMIN','SUPERVISOR')")
     public ResponseEntity<ApiResponse<com.mes.factory.dto.response.PoLineItemOperationResponse>> updateLineItemOperation(
             @PathVariable UUID id, @PathVariable UUID lineItemId, @PathVariable UUID opId, @RequestBody java.util.Map<String, Object> payload) {
-        UUID machineId = payload.get("machineMasterId") != null ? UUID.fromString((String)payload.get("machineMasterId")) : null;
+        UUID machineId = payload.get("machineMasterId") != null && !payload.get("machineMasterId").toString().isBlank()
+                ? UUID.fromString(payload.get("machineMasterId").toString()) : null;
         java.math.BigDecimal cycleTimeMins = null;
-        if (payload.get("cycleTimeMins") != null) {
+        if (payload.get("cycleTimeMins") != null && !payload.get("cycleTimeMins").toString().isBlank()) {
             cycleTimeMins = new java.math.BigDecimal(payload.get("cycleTimeMins").toString());
         }
+        Integer allocatedQuantity = null;
+        if (payload.get("allocatedQuantity") != null && !payload.get("allocatedQuantity").toString().isBlank()) {
+            allocatedQuantity = Integer.valueOf(payload.get("allocatedQuantity").toString());
+        }
         return ResponseEntity.ok(ApiResponse.success(
-                purchaseOrderService.updateLineItemOperation(id, lineItemId, opId, machineId, cycleTimeMins),
+                purchaseOrderService.updateLineItemOperation(id, lineItemId, opId, machineId, cycleTimeMins, allocatedQuantity),
                 "Line item operation updated"
+        ));
+    }
+
+    @PostMapping("/{id}/line-items/{lineItemId}/operations/{opId}/split")
+    @PreAuthorize("hasAnyRole('ADMIN','SUPERVISOR')")
+    public ResponseEntity<ApiResponse<PoLineItemResponse>> splitLineItemOperation(
+            @PathVariable UUID id, @PathVariable UUID lineItemId, @PathVariable UUID opId,
+            @RequestBody(required = false) java.util.Map<String, Object> payload) {
+        UUID machineId = (payload != null && payload.get("machineMasterId") != null && !payload.get("machineMasterId").toString().isBlank())
+                ? UUID.fromString(payload.get("machineMasterId").toString()) : null;
+        return ResponseEntity.ok(ApiResponse.success(
+                purchaseOrderService.splitLineItemOperation(id, lineItemId, opId, machineId),
+                "Machine split added for operation"
+        ));
+    }
+
+    @DeleteMapping("/{id}/line-items/{lineItemId}/operations/{opId}")
+    @PreAuthorize("hasAnyRole('ADMIN','SUPERVISOR')")
+    public ResponseEntity<ApiResponse<PoLineItemResponse>> deleteLineItemOperation(
+            @PathVariable UUID id, @PathVariable UUID lineItemId, @PathVariable UUID opId) {
+        return ResponseEntity.ok(ApiResponse.success(
+                purchaseOrderService.deleteLineItemOperation(id, lineItemId, opId),
+                "Machine split removed from operation"
         ));
     }
 

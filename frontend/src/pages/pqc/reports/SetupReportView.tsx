@@ -6,13 +6,23 @@ import { Loader2, FileCheck, ShieldCheck } from 'lucide-react';
 interface SetupReportViewProps {
   gaugeId: string;
   hideIfEmpty?: boolean;
+  machineFilter?: string;
 }
 
-export default function SetupReportView({ gaugeId, hideIfEmpty = false }: SetupReportViewProps) {
-  const { data: reportData, isLoading, error } = useQuery({
+export default function SetupReportView({ gaugeId, hideIfEmpty = false, machineFilter = 'ALL' }: SetupReportViewProps) {
+  const { data: rawReportData, isLoading, error } = useQuery({
     queryKey: ['setup-report', gaugeId],
     queryFn: () => reportsApi.getSetupReport(gaugeId).then(res => res.data)
   });
+
+  const reportData = React.useMemo(() => {
+    if (!rawReportData) return null;
+    if (!machineFilter || machineFilter === 'ALL') return rawReportData;
+    const filteredLogs = (rawReportData.logs || []).filter(
+      (l: any) => l.machineId === machineFilter || l.machineName === machineFilter
+    );
+    return { ...rawReportData, logs: filteredLogs };
+  }, [rawReportData, machineFilter]);
 
   if (isLoading) {
     if (hideIfEmpty) return null;

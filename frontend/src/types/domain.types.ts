@@ -83,6 +83,9 @@ export interface GaugeOperation {
   operationName: string;
   sequenceOrder: number;
   status: OperationStatus;
+  allocatedQuantity?: number;
+  cycleTimeMins?: number;
+  machineMaster?: { id: string; machineName: string; machineCode?: string };
   assignedTo?: { id: string; fullName: string; employeeCode: string };
   completedBy?: { id: string; fullName: string; employeeCode: string };
   assignedAt?: string;
@@ -324,6 +327,10 @@ export interface QualityReportOperation {
   operationCode?: string;
   operationStatus?: string;
   sequenceOrder: number;
+  machineId?: string;
+  machineName?: string;
+  machineCode?: string;
+  allocatedQuantity?: number;
   batches: PqcBatchLog[];
   configuredParameters?: PqcMeasurement[];
 }

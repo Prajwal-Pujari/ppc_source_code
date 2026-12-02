@@ -32,7 +32,10 @@ public class SetupReportDto {
         private OffsetDateTime logTime;
         private String workerName;
         private String operationName;
+        private UUID machineId;
         private String machineName;
+        private String machineCode;
+        private Integer allocatedQuantity;
         private String remarks;
         private Boolean isPassed;
 

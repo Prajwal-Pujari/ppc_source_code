@@ -6,7 +6,7 @@ import { getPurchaseOrder, getPurchaseOrderGauges, getPurchaseOrderLineItems, co
 import { getGaugeMasters } from '@/api/gauge-master.api';
 import { machinesApi } from '@/api/machines.api';
 import { shiftsApi } from '@/api/shifts.api';
-import { updateLineItemOperation } from '@/api/purchase-orders.api';
+import { updateLineItemOperation, splitLineItemOperation, deleteLineItemOperation } from '@/api/purchase-orders.api';
 import api from '@/lib/axios';
 import type { PurchaseOrder, Gauge } from '@/types/domain.types';
 import { ArrowLeft, CheckCircle, Clock, AlertTriangle, Package, Plus, Edit3, Trash2, Layers, ChevronDown, ChevronRight, Settings } from 'lucide-react';
@@ -31,8 +31,10 @@ export default function PurchaseOrderDetailPage({ isPqcMode = false }: { isPqcMo
   const [expandedLineItemId, setExpandedLineItemId] = useState<string | null>(null);
   const [localQuantities, setLocalQuantities] = useState<Record<string, number>>({});
   const [localCycleTimes, setLocalCycleTimes] = useState<Record<string, number>>({});
+  const [localAllocatedQtys, setLocalAllocatedQtys] = useState<Record<string, number>>({});
   const qtyTimeoutRef = useRef<any>(null);
   const cycleTimeTimeoutRef = useRef<any>(null);
+  const allocQtyTimeoutRef = useRef<any>(null);
   const [newItem, setNewItem] = useState({ gaugeMasterId: '', nominalSize: '', quantity: '1', sizeUnit: 'mm', materialGradeOverride: '', lineNotes: '' });
 
   const { data: poData, isLoading: poLoading } = useQuery({
@@ -120,9 +122,31 @@ export default function PurchaseOrderDetailPage({ isPqcMode = false }: { isPqcMo
   });
 
   const updateOperationMut = useMutation({
-    mutationFn: (data: { lineItemId: string; opId: string; machineMasterId: string | null; cycleTimeMins: number | null }) => 
-      updateLineItemOperation(id!, data.lineItemId, data.opId, { machineMasterId: data.machineMasterId, cycleTimeMins: data.cycleTimeMins }),
+    mutationFn: (data: { lineItemId: string; opId: string; machineMasterId: string | null; cycleTimeMins: number | null; allocatedQuantity?: number | null }) => 
+      updateLineItemOperation(id!, data.lineItemId, data.opId, {
+        machineMasterId: data.machineMasterId,
+        cycleTimeMins: data.cycleTimeMins,
+        ...(data.allocatedQuantity !== undefined ? { allocatedQuantity: data.allocatedQuantity } : {}),
+      }),
     onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ['po-line-items', id] });
+    },
+  });
+
+  const splitOperationMut = useMutation({
+    mutationFn: (data: { lineItemId: string; opId: string }) =>
+      splitLineItemOperation(id!, data.lineItemId, data.opId),
+    onSuccess: () => {
+      setLocalAllocatedQtys({});
+      queryClient.invalidateQueries({ queryKey: ['po-line-items', id] });
+    },
+  });
+
+  const deleteOperationSplitMut = useMutation({
+    mutationFn: (data: { lineItemId: string; opId: string }) =>
+      deleteLineItemOperation(id!, data.lineItemId, data.opId),
+    onSuccess: () => {
+      setLocalAllocatedQtys({});
       queryClient.invalidateQueries({ queryKey: ['po-line-items', id] });
     },
   });
@@ -133,6 +157,7 @@ export default function PurchaseOrderDetailPage({ isPqcMode = false }: { isPqcMo
     setLocalQuantities(prev => ({ ...prev, [lineItemId]: newQty }));
     if (qtyTimeoutRef.current) clearTimeout(qtyTimeoutRef.current);
     qtyTimeoutRef.current = setTimeout(() => {
+      setLocalAllocatedQtys({});
       updateLineItemMut.mutate({ lineItemId, quantity: newQty });
     }, 500);
   }, [updateLineItemMut]);
@@ -142,9 +167,31 @@ export default function PurchaseOrderDetailPage({ isPqcMode = false }: { isPqcMo
     setLocalCycleTimes(prev => ({ ...prev, [op.id]: val }));
     if (cycleTimeTimeoutRef.current) clearTimeout(cycleTimeTimeoutRef.current);
     cycleTimeTimeoutRef.current = setTimeout(() => {
-      updateOperationMut.mutate({ lineItemId, opId: op.id, machineMasterId: op.machineMaster?.id || null, cycleTimeMins: val || null });
+      updateOperationMut.mutate({
+        lineItemId,
+        opId: op.id,
+        machineMasterId: op.machineMaster?.id || null,
+        cycleTimeMins: val || null,
+        allocatedQuantity: localAllocatedQtys[op.id] ?? op.allocatedQuantity ?? null,
+      });
     }, 500);
-  }, [updateOperationMut]);
+  }, [updateOperationMut, localAllocatedQtys]);
+
+  const handleAllocatedQtyChange = useCallback((lineItemId: string, op: any, valStr: string) => {
+    const val = parseInt(valStr, 10);
+    if (isNaN(val) || val <= 0) return;
+    setLocalAllocatedQtys(prev => ({ ...prev, [op.id]: val }));
+    if (allocQtyTimeoutRef.current) clearTimeout(allocQtyTimeoutRef.current);
+    allocQtyTimeoutRef.current = setTimeout(() => {
+      updateOperationMut.mutate({
+        lineItemId,
+        opId: op.id,
+        machineMasterId: op.machineMaster?.id || null,
+        cycleTimeMins: localCycleTimes[op.id] ?? op.cycleTimeMins ?? null,
+        allocatedQuantity: val,
+      });
+    }, 500);
+  }, [updateOperationMut, localCycleTimes]);
 
   if (poLoading) {
     return <PoProcessingLoader />;
@@ -315,9 +362,29 @@ export default function PurchaseOrderDetailPage({ isPqcMode = false }: { isPqcMo
                 const isExpanded = expandedLineItemId === li.id;
                 const currentQuantity = localQuantities[li.id] ?? li.quantity;
                 
-                // Calculate Production Estimates
-                const totalCycleTimeMins = li.operations?.reduce((sum: number, op: any) => sum + (localCycleTimes[op.id] ?? op.cycleTimeMins ?? 0), 0) || 0;
-                const totalTimeForQtyMins = totalCycleTimeMins * currentQuantity;
+                // Group operations by (sequenceOrder, operationMasterId) to support parallel multi-machine splits
+                const opGroupMap = new Map<string, any[]>();
+                (li.operations || []).forEach((op: any) => {
+                  const gKey = `${op.sequenceOrder}-${op.operationMasterId}`;
+                  if (!opGroupMap.has(gKey)) opGroupMap.set(gKey, []);
+                  opGroupMap.get(gKey)!.push(op);
+                });
+                const opGroups = Array.from(opGroupMap.values());
+
+                // Calculate Parallel Production Estimates:
+                // Within an operation split across multiple machines, machines run concurrently,
+                // so the step duration is the max of its assigned machines' workloads.
+                const totalTimeForQtyMins = opGroups.reduce((sum: number, group: any[]) => {
+                  const stepMaxMins = group.reduce((maxM: number, op: any) => {
+                    const ct = localCycleTimes[op.id] ?? op.cycleTimeMins ?? 0;
+                    const qty = group.length > 1
+                      ? (localAllocatedQtys[op.id] ?? op.allocatedQuantity ?? Math.ceil(currentQuantity / group.length))
+                      : currentQuantity;
+                    return Math.max(maxM, ct * qty);
+                  }, 0);
+                  return sum + stepMaxMins;
+                }, 0);
+                const totalCycleTimeMins = currentQuantity > 0 ? (totalTimeForQtyMins / currentQuantity) : 0;
                 const partsPerHour = totalCycleTimeMins > 0 ? (60 / totalCycleTimeMins) : 0;
                 
                 return (
@@ -378,68 +445,172 @@ export default function PurchaseOrderDetailPage({ isPqcMode = false }: { isPqcMo
                                       <th style={{ fontSize: 11, padding: '10px 16px' }}>Seq</th>
                                       <th style={{ fontSize: 11, padding: '10px 16px' }}>Operation Name</th>
                                       <th style={{ fontSize: 11, padding: '10px 16px' }}>Cycle Time (Mins)</th>
-                                      <th style={{ fontSize: 11, padding: '10px 16px' }}>Estimated Time (Qty: {currentQuantity})</th>
+                                      <th style={{ fontSize: 11, padding: '10px 16px' }}>Split Qty</th>
+                                      <th style={{ fontSize: 11, padding: '10px 16px' }}>Estimated Time</th>
                                       <th style={{ fontSize: 11, padding: '10px 16px' }}>Machine Assignment</th>
                                     </tr>
                                   </thead>
                                   <tbody>
-                                    {li.operations.map((op: any) => (
-                                      <tr key={op.id}>
-                                        <td style={{ padding: '10px 16px', fontSize: 13, color: 'var(--ash)' }}>{op.sequenceOrder}</td>
-                                        <td style={{ padding: '10px 16px', fontSize: 13, fontWeight: 500 }}>{op.operationName}</td>
-                                        <td style={{ padding: '10px 16px', fontSize: 13 }}>
-                                          {!isPqcMode && isDraft ? (
-                                            <input 
-                                              type="number" 
-                                              className="input" 
-                                              style={{ width: 80, padding: '4px 8px', minHeight: 30 }} 
-                                              value={localCycleTimes[op.id] ?? op.cycleTimeMins ?? ''}
-                                              onChange={(e) => handleCycleTimeChange(li.id, op, e.target.value)}
-                                            />
-                                          ) : (
-                                            <span className="font-mono">{(localCycleTimes[op.id] ?? op.cycleTimeMins)?.toFixed(2) || '-'}</span>
-                                          )}
-                                        </td>
-                                        <td style={{ padding: '10px 16px', fontSize: 13 }} className="font-mono">
-                                          {(localCycleTimes[op.id] ?? op.cycleTimeMins) ? (
-                                            ((localCycleTimes[op.id] ?? op.cycleTimeMins) * currentQuantity) > 60 
-                                              ? (((localCycleTimes[op.id] ?? op.cycleTimeMins) * currentQuantity) / 60).toFixed(2) + ' hrs'
-                                              : ((localCycleTimes[op.id] ?? op.cycleTimeMins) * currentQuantity).toFixed(2) + ' mins'
-                                          ) : '—'}
-                                        </td>
-                                        <td style={{ padding: '10px 16px', fontSize: 13 }}>
-                                          {!isPqcMode ? (
-                                            <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
-                                              <select 
-                                                className="input" 
-                                                style={{ padding: '4px 8px', minHeight: 30 }}
-                                                value={op.machineMaster?.id || ''}
-                                                onChange={(e) => updateOperationMut.mutate({ lineItemId: li.id, opId: op.id, machineMasterId: e.target.value || null, cycleTimeMins: localCycleTimes[op.id] ?? op.cycleTimeMins })}
-                                              >
-                                                <option value="">No Machine Assigned</option>
-                                                {machines.map((m: any) => {
-                                                  const statusLabel = m.currentStatus === 'IN_USE' ? ' (In Use)' : (m.currentStatus === 'PLANNED' ? ' (Planned)' : '');
-                                                  return (
-                                                    <option key={m.id} value={m.id}>
-                                                      {m.machineName} ({m.machineCode}){statusLabel}
-                                                    </option>
-                                                  );
-                                                })}
-                                              </select>
-                                              {op.machineMaster && machines.find((m: any) => m.id === op.machineMaster.id)?.currentStatus === 'IN_USE' && (
-                                                <div style={{ fontSize: 10, color: 'var(--rust)', display: 'flex', alignItems: 'center', gap: 4 }}>
-                                                  <AlertTriangle size={12} /> Machine currently in use. Selecting a different one is recommended to avoid collision.
+                                    {opGroups.map((group: any[]) => {
+                                      const isSplit = group.length > 1;
+                                      const groupAllocatedSum = group.reduce(
+                                        (acc, op) => acc + (localAllocatedQtys[op.id] ?? op.allocatedQuantity ?? currentQuantity),
+                                        0
+                                      );
+                                      const qtyMismatch = isSplit && groupAllocatedSum !== currentQuantity;
+                                      const usedMachineIds = new Set(group.map((gOp: any) => gOp.machineMaster?.id).filter(Boolean));
+
+                                      return group.map((op: any, idx: number) => {
+                                        const opQty = isSplit
+                                          ? (localAllocatedQtys[op.id] ?? op.allocatedQuantity ?? Math.ceil(currentQuantity / group.length))
+                                          : currentQuantity;
+                                        const opCt = localCycleTimes[op.id] ?? op.cycleTimeMins;
+                                        const opEstMins = opCt ? opCt * opQty : 0;
+
+                                        return (
+                                          <tr
+                                            key={op.id}
+                                            style={{
+                                              background: isSplit && idx > 0 ? 'rgba(139,105,20,0.025)' : undefined,
+                                              borderTop: idx > 0 ? '1px dashed var(--silk)' : undefined,
+                                            }}
+                                          >
+                                            <td style={{ padding: '10px 16px', fontSize: 13, color: 'var(--ash)' }}>
+                                              {idx === 0 ? op.sequenceOrder : <span style={{ fontSize: 11, color: 'var(--copper-bronze)' }}>↳ #{idx + 1}</span>}
+                                            </td>
+                                            <td style={{ padding: '10px 16px', fontSize: 13, fontWeight: 500 }}>
+                                              {idx === 0 ? (
+                                                <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+                                                  <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                                                    <span>{op.operationName}</span>
+                                                    {isSplit && (
+                                                      <span style={{
+                                                        fontSize: 10, fontWeight: 700, padding: '2px 7px', borderRadius: 10,
+                                                        background: 'rgba(139,105,20,0.12)', color: 'var(--copper-bronze)',
+                                                      }}>
+                                                        {group.length} Machines Split
+                                                      </span>
+                                                    )}
+                                                  </div>
+                                                  {isSplit && (
+                                                    <span style={{ fontSize: 10, fontWeight: 600, color: qtyMismatch ? 'var(--status-rejected)' : 'var(--status-completed)' }}>
+                                                      Total Split: {groupAllocatedSum} / {currentQuantity} pcs {qtyMismatch ? '(Adjust split qty)' : '✓'}
+                                                    </span>
+                                                  )}
+                                                  {!isPqcMode && isDraft && (
+                                                    <button
+                                                      type="button"
+                                                      disabled={splitOperationMut.isPending}
+                                                      onClick={() => splitOperationMut.mutate({ lineItemId: li.id, opId: op.id })}
+                                                      style={{
+                                                        alignSelf: 'flex-start', marginTop: 2, padding: '2px 8px', borderRadius: 6,
+                                                        fontSize: 11, fontWeight: 600, cursor: 'pointer',
+                                                        background: 'var(--bone-white)', color: 'var(--copper-bronze)',
+                                                        border: '1px solid rgba(139,105,20,0.35)',
+                                                        display: 'inline-flex', alignItems: 'center', gap: 4,
+                                                      }}
+                                                    >
+                                                      <Plus size={12} /> Add Machine Split
+                                                    </button>
+                                                  )}
                                                 </div>
+                                              ) : (
+                                                <span style={{ fontSize: 12, color: 'var(--slate)' }}>{op.operationName} (Machine #{idx + 1})</span>
                                               )}
-                                            </div>
-                                          ) : (
-                                            <span>
-                                              {op.machineMaster ? `${op.machineMaster.machineName} (${op.machineMaster.machineCode})` : <span style={{color: 'var(--ash)'}}>Unassigned</span>}
-                                            </span>
-                                          )}
-                                        </td>
-                                      </tr>
-                                    ))}
+                                            </td>
+                                            <td style={{ padding: '10px 16px', fontSize: 13 }}>
+                                              {!isPqcMode && isDraft ? (
+                                                <input
+                                                  type="number"
+                                                  className="input"
+                                                  style={{ width: 80, padding: '4px 8px', minHeight: 30 }}
+                                                  value={localCycleTimes[op.id] ?? op.cycleTimeMins ?? ''}
+                                                  onChange={(e) => handleCycleTimeChange(li.id, op, e.target.value)}
+                                                />
+                                              ) : (
+                                                <span className="font-mono">{(localCycleTimes[op.id] ?? op.cycleTimeMins)?.toFixed(2) || '-'}</span>
+                                              )}
+                                            </td>
+                                            <td style={{ padding: '10px 16px', fontSize: 13 }} className="font-mono">
+                                              {isSplit && !isPqcMode && isDraft ? (
+                                                <input
+                                                  type="number"
+                                                  min={1}
+                                                  className="input font-mono"
+                                                  style={{ width: 78, padding: '4px 8px', minHeight: 30, textAlign: 'right' }}
+                                                  value={opQty}
+                                                  onChange={(e) => handleAllocatedQtyChange(li.id, op, e.target.value)}
+                                                />
+                                              ) : (
+                                                <span>{opQty} pcs</span>
+                                              )}
+                                            </td>
+                                            <td style={{ padding: '10px 16px', fontSize: 13 }} className="font-mono">
+                                              {opCt ? (
+                                                opEstMins > 60
+                                                  ? (opEstMins / 60).toFixed(2) + ' hrs'
+                                                  : opEstMins.toFixed(2) + ' mins'
+                                              ) : '—'}
+                                            </td>
+                                            <td style={{ padding: '10px 16px', fontSize: 13 }}>
+                                              {!isPqcMode ? (
+                                                <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+                                                  <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                                                    <select
+                                                      className="input"
+                                                      style={{ padding: '4px 8px', minHeight: 30, flex: 1 }}
+                                                      value={op.machineMaster?.id || ''}
+                                                      onChange={(e) => updateOperationMut.mutate({
+                                                        lineItemId: li.id,
+                                                        opId: op.id,
+                                                        machineMasterId: e.target.value || null,
+                                                        cycleTimeMins: localCycleTimes[op.id] ?? op.cycleTimeMins ?? null,
+                                                        allocatedQuantity: isSplit ? opQty : null,
+                                                      })}
+                                                    >
+                                                      <option value="">No Machine Assigned</option>
+                                                      {machines.map((m: any) => {
+                                                        const takenBySibling = usedMachineIds.has(m.id) && op.machineMaster?.id !== m.id;
+                                                        const statusLabel = m.currentStatus === 'IN_USE' ? ' (In Use)' : (m.currentStatus === 'PLANNED' ? ' (Planned)' : '');
+                                                        return (
+                                                          <option key={m.id} value={m.id} disabled={takenBySibling}>
+                                                            {m.machineName} ({m.machineCode}){statusLabel}{takenBySibling ? ' — Assigned to sibling' : ''}
+                                                          </option>
+                                                        );
+                                                      })}
+                                                    </select>
+                                                    {isSplit && isDraft && (
+                                                      <button
+                                                        type="button"
+                                                        title="Remove this machine split"
+                                                        disabled={deleteOperationSplitMut.isPending}
+                                                        onClick={() => deleteOperationSplitMut.mutate({ lineItemId: li.id, opId: op.id })}
+                                                        style={{
+                                                          background: 'none', border: '1px solid var(--silk)', borderRadius: 6,
+                                                          cursor: 'pointer', color: 'var(--status-rejected)', padding: '5px 6px',
+                                                          display: 'inline-flex', alignItems: 'center', justifyContent: 'center',
+                                                        }}
+                                                      >
+                                                        <Trash2 size={14} />
+                                                      </button>
+                                                    )}
+                                                  </div>
+                                                  {op.machineMaster && machines.find((m: any) => m.id === op.machineMaster.id)?.currentStatus === 'IN_USE' && (
+                                                    <div style={{ fontSize: 10, color: 'var(--rust)', display: 'flex', alignItems: 'center', gap: 4 }}>
+                                                      <AlertTriangle size={12} /> Machine currently in use. Selecting a different one is recommended to avoid collision.
+                                                    </div>
+                                                  )}
+                                                </div>
+                                              ) : (
+                                                <span>
+                                                  {op.machineMaster ? `${op.machineMaster.machineName} (${op.machineMaster.machineCode})` : <span style={{ color: 'var(--ash)' }}>Unassigned</span>}
+                                                </span>
+                                              )}
+                                            </td>
+                                          </tr>
+                                        );
+                                      });
+                                    })}
                                   </tbody>
                                 </table>
 

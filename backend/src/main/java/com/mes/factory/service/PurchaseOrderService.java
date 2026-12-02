@@ -304,13 +304,14 @@ public Page<PurchaseOrderResponse> getPurchaseOrders(UUID factoryId, String stat
                 log.warn("QR code generation failed for gauge {}: {}", serialNumber, e.getMessage());
             }
 
-            // Create gauge operations from the sequence
+            // Create gauge operations from the sequence (each split machine gets its own GaugeOperation)
             for (OperationSequenceEntry entry : opSequence) {
                 GaugeOperation gaugeOp = GaugeOperation.builder()
                         .gauge(gauge)
                         .operationMaster(entry.operationMaster)
                         .machineMaster(entry.machineMaster)
                         .cycleTimeMins(entry.cycleTimeMins)
+                        .allocatedQuantity(entry.allocatedQuantity != null ? entry.allocatedQuantity : lineItem.getQuantity())
                         .operationName(entry.operationMaster.getOperationName())
                         .sequenceOrder(entry.sequenceOrder)
                         .status(OperationStatus.PENDING)
@@ -365,50 +366,67 @@ public Page<PurchaseOrderResponse> getPurchaseOrders(UUID factoryId, String stat
     public List<PoLineItemResponse> getPurchaseOrderLineItems(UUID poId) {
         return poLineItemRepository.findByPurchaseOrderId(poId)
                 .stream()
-                .map(li -> {
-                    PoLineItemResponse.GaugeMasterInfo gmInfo = null;
-                    if (li.getGaugeMaster() != null) {
-                        // Access inside transaction — Hibernate session is still open here
-                        gmInfo = PoLineItemResponse.GaugeMasterInfo.builder()
-                                .id(li.getGaugeMaster().getId())
-                                .gaugeTypeName(li.getGaugeMaster().getGaugeTypeName())
-                                .categoryCode(li.getGaugeMaster().getCategoryCode())
-                                .defaultMaterialGrade(li.getGaugeMaster().getDefaultMaterialGrade())
-                                .unitOfMeasurement(li.getGaugeMaster().getUnitOfMeasurement())
-                                .build();
-                    }
-                    return PoLineItemResponse.builder()
-                            .id(li.getId())
-                            .nominalSize(li.getNominalSize())
-                            .sizeUnit(li.getSizeUnit())
-                            .quantity(li.getQuantity())
-                            .materialGradeOverride(li.getMaterialGradeOverride())
-                            .lineNotes(li.getLineNotes())
-                            .gaugeMaster(gmInfo)
-                            .operations(li.getOperations() != null ? li.getOperations().stream().map(op -> {
-                                PoLineItemOperationResponse.MachineMasterInfo mInfo = null;
-                                if (op.getMachineMaster() != null) {
-                                    mInfo = PoLineItemOperationResponse.MachineMasterInfo.builder()
-                                            .id(op.getMachineMaster().getId())
-                                            .machineName(op.getMachineMaster().getMachineName())
-                                            .machineCode(op.getMachineMaster().getMachineCode())
-                                            .build();
-                                }
-                                return PoLineItemOperationResponse.builder()
-                                        .id(op.getId())
-                                        .operationMasterId(op.getOperationMaster().getId())
-                                        .operationName(op.getOperationMaster().getOperationName())
-                                        .operationCode(op.getOperationMaster().getOperationCode())
-                                        .department(op.getOperationMaster().getDepartment())
-                                        .sequenceOrder(op.getSequenceOrder())
-                                        .isMandatory(op.getIsMandatory())
-                                        .cycleTimeMins(op.getCycleTimeMins())
-                                        .machineMaster(mInfo)
-                                        .build();
-                            }).collect(Collectors.toList()) : java.util.List.of())
-                            .build();
-                })
+                .map(this::mapToLineItemResponse)
                 .collect(Collectors.toList());
+    }
+
+    private PoLineItemResponse mapToLineItemResponse(PoLineItem li) {
+        PoLineItemResponse.GaugeMasterInfo gmInfo = null;
+        if (li.getGaugeMaster() != null) {
+            gmInfo = PoLineItemResponse.GaugeMasterInfo.builder()
+                    .id(li.getGaugeMaster().getId())
+                    .gaugeTypeName(li.getGaugeMaster().getGaugeTypeName())
+                    .categoryCode(li.getGaugeMaster().getCategoryCode())
+                    .defaultMaterialGrade(li.getGaugeMaster().getDefaultMaterialGrade())
+                    .unitOfMeasurement(li.getGaugeMaster().getUnitOfMeasurement())
+                    .build();
+        }
+        return PoLineItemResponse.builder()
+                .id(li.getId())
+                .nominalSize(li.getNominalSize())
+                .sizeUnit(li.getSizeUnit())
+                .quantity(li.getQuantity())
+                .materialGradeOverride(li.getMaterialGradeOverride())
+                .lineNotes(li.getLineNotes())
+                .gaugeMaster(gmInfo)
+                .operations(li.getOperations() != null ? li.getOperations().stream()
+                        .sorted(java.util.Comparator.comparing(PoLineItemOperation::getSequenceOrder))
+                        .map(this::mapToOperationResponse)
+                        .collect(Collectors.toList()) : java.util.List.of())
+                .build();
+    }
+
+    private PoLineItemOperationResponse mapToOperationResponse(PoLineItemOperation op) {
+        PoLineItemOperationResponse.MachineMasterInfo mInfo = null;
+        if (op.getMachineMaster() != null) {
+            mInfo = PoLineItemOperationResponse.MachineMasterInfo.builder()
+                    .id(op.getMachineMaster().getId())
+                    .machineName(op.getMachineMaster().getMachineName())
+                    .machineCode(op.getMachineMaster().getMachineCode())
+                    .build();
+        }
+        return PoLineItemOperationResponse.builder()
+                .id(op.getId())
+                .operationMasterId(op.getOperationMaster().getId())
+                .operationName(op.getOperationMaster().getOperationName())
+                .operationCode(op.getOperationMaster().getOperationCode())
+                .department(op.getOperationMaster().getDepartment())
+                .sequenceOrder(op.getSequenceOrder())
+                .isMandatory(op.getIsMandatory())
+                .cycleTimeMins(op.getCycleTimeMins())
+                .allocatedQuantity(op.getAllocatedQuantity())
+                .machineMaster(mInfo)
+                .build();
+    }
+
+    private void rebalanceGroupQuantities(List<PoLineItemOperation> group, int totalQuantity) {
+        if (group == null || group.isEmpty()) return;
+        int n = group.size();
+        int base = totalQuantity / n;
+        int rem = totalQuantity % n;
+        for (int i = 0; i < n; i++) {
+            group.get(i).setAllocatedQuantity(base + (i < rem ? 1 : 0));
+        }
     }
 
 
@@ -503,55 +521,24 @@ public Page<PurchaseOrderResponse> getPurchaseOrders(UUID factoryId, String stat
 
         if (request.getQuantity() != null) {
             lineItem.setQuantity(request.getQuantity());
+            // Re-balance allocated quantities for any split operations on this line item
+            if (lineItem.getOperations() != null && !lineItem.getOperations().isEmpty()) {
+                java.util.Map<String, List<PoLineItemOperation>> groups = lineItem.getOperations().stream()
+                        .collect(Collectors.groupingBy(op -> op.getOperationMaster().getId() + "-" + op.getSequenceOrder()));
+                for (List<PoLineItemOperation> grp : groups.values()) {
+                    if (grp.size() > 1 || grp.get(0).getAllocatedQuantity() != null) {
+                        rebalanceGroupQuantities(grp, request.getQuantity());
+                    }
+                }
+            }
         }
 
         lineItem = poLineItemRepository.save(lineItem);
-        
-        com.mes.factory.dto.response.PoLineItemResponse.GaugeMasterInfo gmInfo = null;
-        if (lineItem.getGaugeMaster() != null) {
-            gmInfo = com.mes.factory.dto.response.PoLineItemResponse.GaugeMasterInfo.builder()
-                    .id(lineItem.getGaugeMaster().getId())
-                    .gaugeTypeName(lineItem.getGaugeMaster().getGaugeTypeName())
-                    .categoryCode(lineItem.getGaugeMaster().getCategoryCode())
-                    .defaultMaterialGrade(lineItem.getGaugeMaster().getDefaultMaterialGrade())
-                    .unitOfMeasurement(lineItem.getGaugeMaster().getUnitOfMeasurement())
-                    .build();
-        }
-
-        return com.mes.factory.dto.response.PoLineItemResponse.builder()
-                .id(lineItem.getId())
-                .nominalSize(lineItem.getNominalSize())
-                .sizeUnit(lineItem.getSizeUnit())
-                .quantity(lineItem.getQuantity())
-                .materialGradeOverride(lineItem.getMaterialGradeOverride())
-                .lineNotes(lineItem.getLineNotes())
-                .gaugeMaster(gmInfo)
-                .operations(lineItem.getOperations() != null ? lineItem.getOperations().stream().map(op -> {
-                    com.mes.factory.dto.response.PoLineItemOperationResponse.MachineMasterInfo mInfo = null;
-                    if (op.getMachineMaster() != null) {
-                        mInfo = com.mes.factory.dto.response.PoLineItemOperationResponse.MachineMasterInfo.builder()
-                                .id(op.getMachineMaster().getId())
-                                .machineName(op.getMachineMaster().getMachineName())
-                                .machineCode(op.getMachineMaster().getMachineCode())
-                                .build();
-                    }
-                    return com.mes.factory.dto.response.PoLineItemOperationResponse.builder()
-                            .id(op.getId())
-                            .operationMasterId(op.getOperationMaster().getId())
-                            .operationName(op.getOperationMaster().getOperationName())
-                            .operationCode(op.getOperationMaster().getOperationCode())
-                            .department(op.getOperationMaster().getDepartment())
-                            .sequenceOrder(op.getSequenceOrder())
-                            .isMandatory(op.getIsMandatory())
-                            .cycleTimeMins(op.getCycleTimeMins())
-                            .machineMaster(mInfo)
-                            .build();
-                }).collect(java.util.stream.Collectors.toList()) : java.util.List.of())
-                .build();
+        return mapToLineItemResponse(lineItem);
     }
     
     @Transactional
-    public PoLineItemOperationResponse updateLineItemOperation(UUID poId, UUID lineItemId, UUID opId, UUID machineId, java.math.BigDecimal cycleTimeMins) {
+    public PoLineItemOperationResponse updateLineItemOperation(UUID poId, UUID lineItemId, UUID opId, UUID machineId, java.math.BigDecimal cycleTimeMins, Integer allocatedQuantity) {
         PurchaseOrder po = getPurchaseOrder(poId);
         // Removed DRAFT check to allow changing machine assignments even if the PO is running
         
@@ -562,6 +549,12 @@ public Page<PurchaseOrderResponse> getPurchaseOrders(UUID factoryId, String stat
                 .filter(op -> op.getId().equals(opId))
                 .findFirst()
                 .orElseThrow(() -> new ResourceNotFoundException("PoLineItemOperation", "id", opId));
+
+        UUID previousMachineId = operation.getMachineMaster() != null ? operation.getMachineMaster().getId() : null;
+        long siblingCount = lineItem.getOperations().stream()
+                .filter(op -> op.getOperationMaster().getId().equals(operation.getOperationMaster().getId())
+                        && op.getSequenceOrder().equals(operation.getSequenceOrder()))
+                .count();
                 
         if (machineId != null) {
             MachineMaster machine = machineMasterRepository.findById(machineId)
@@ -574,6 +567,10 @@ public Page<PurchaseOrderResponse> getPurchaseOrders(UUID factoryId, String stat
         if (cycleTimeMins != null) {
             operation.setCycleTimeMins(cycleTimeMins);
         }
+
+        if (allocatedQuantity != null && allocatedQuantity > 0) {
+            operation.setAllocatedQuantity(allocatedQuantity);
+        }
         
         poLineItemRepository.save(lineItem);
         
@@ -583,33 +580,109 @@ public Page<PurchaseOrderResponse> getPurchaseOrders(UUID factoryId, String stat
                 List<GaugeOperation> gaugeOps = gaugeOperationRepository.findByGaugeIdOrderBySequenceOrder(gauge.getId());
                 for (GaugeOperation go : gaugeOps) {
                     if (go.getOperationMaster().getId().equals(operation.getOperationMaster().getId())) {
-                        go.setMachineMaster(operation.getMachineMaster());
-                        gaugeOperationRepository.save(go);
+                        if (siblingCount <= 1 || (previousMachineId != null && go.getMachineMaster() != null && previousMachineId.equals(go.getMachineMaster().getId()))
+                                || (previousMachineId == null && go.getMachineMaster() == null)) {
+                            go.setMachineMaster(operation.getMachineMaster());
+                            if (operation.getCycleTimeMins() != null) {
+                                go.setCycleTimeMins(operation.getCycleTimeMins());
+                            }
+                            if (operation.getAllocatedQuantity() != null) {
+                                go.setAllocatedQuantity(operation.getAllocatedQuantity());
+                            }
+                            gaugeOperationRepository.save(go);
+                            if (siblingCount > 1) break;
+                        }
                     }
                 }
             }
         }
         
-        PoLineItemOperationResponse.MachineMasterInfo mInfo = null;
-        if (operation.getMachineMaster() != null) {
-            mInfo = PoLineItemOperationResponse.MachineMasterInfo.builder()
-                    .id(operation.getMachineMaster().getId())
-                    .machineName(operation.getMachineMaster().getMachineName())
-                    .machineCode(operation.getMachineMaster().getMachineCode())
-                    .build();
+        return mapToOperationResponse(operation);
+    }
+
+    @Transactional
+    public PoLineItemResponse splitLineItemOperation(UUID poId, UUID lineItemId, UUID opId, UUID machineId) {
+        PurchaseOrder po = getPurchaseOrder(poId);
+        if (po.getStatus() != PoStatus.DRAFT) {
+            throw new BusinessException("Operations can only be split across machines in DRAFT POs", "INVALID_STATUS");
         }
-        
-        return PoLineItemOperationResponse.builder()
-                .id(operation.getId())
-                .operationMasterId(operation.getOperationMaster().getId())
-                .operationName(operation.getOperationMaster().getOperationName())
-                .operationCode(operation.getOperationMaster().getOperationCode())
-                .department(operation.getOperationMaster().getDepartment())
-                .sequenceOrder(operation.getSequenceOrder())
-                .isMandatory(operation.getIsMandatory())
-                .cycleTimeMins(operation.getCycleTimeMins())
-                .machineMaster(mInfo)
+
+        PoLineItem lineItem = poLineItemRepository.findById(lineItemId)
+                .orElseThrow(() -> new ResourceNotFoundException("PoLineItem", "id", lineItemId));
+        if (!lineItem.getPurchaseOrder().getId().equals(poId)) {
+            throw new BusinessException("Line item does not belong to this PO", "INVALID_ASSOCIATION");
+        }
+
+        PoLineItemOperation sourceOp = lineItem.getOperations().stream()
+                .filter(op -> op.getId().equals(opId))
+                .findFirst()
+                .orElseThrow(() -> new ResourceNotFoundException("PoLineItemOperation", "id", opId));
+
+        MachineMaster machine = null;
+        if (machineId != null) {
+            machine = machineMasterRepository.findById(machineId)
+                    .orElseThrow(() -> new ResourceNotFoundException("MachineMaster", "id", machineId));
+        }
+
+        PoLineItemOperation newOp = PoLineItemOperation.builder()
+                .poLineItem(lineItem)
+                .operationMaster(sourceOp.getOperationMaster())
+                .sequenceOrder(sourceOp.getSequenceOrder())
+                .isMandatory(sourceOp.getIsMandatory())
+                .cycleTimeMins(sourceOp.getCycleTimeMins())
+                .setupTimeMins(sourceOp.getSetupTimeMins() != null ? sourceOp.getSetupTimeMins() : java.math.BigDecimal.ZERO)
+                .machineMaster(machine)
                 .build();
+
+        lineItem.getOperations().add(newOp);
+
+        // Evenly split line item quantity across all machines assigned to this operation
+        List<PoLineItemOperation> siblings = lineItem.getOperations().stream()
+                .filter(op -> op.getOperationMaster().getId().equals(sourceOp.getOperationMaster().getId())
+                        && op.getSequenceOrder().equals(sourceOp.getSequenceOrder()))
+                .collect(Collectors.toList());
+        int totalQty = lineItem.getQuantity() != null ? lineItem.getQuantity() : 0;
+        rebalanceGroupQuantities(siblings, totalQty);
+
+        lineItem = poLineItemRepository.saveAndFlush(lineItem);
+        return mapToLineItemResponse(lineItem);
+    }
+
+    @Transactional
+    public PoLineItemResponse deleteLineItemOperation(UUID poId, UUID lineItemId, UUID opId) {
+        PurchaseOrder po = getPurchaseOrder(poId);
+        if (po.getStatus() != PoStatus.DRAFT) {
+            throw new BusinessException("Split machines can only be removed in DRAFT POs", "INVALID_STATUS");
+        }
+
+        PoLineItem lineItem = poLineItemRepository.findById(lineItemId)
+                .orElseThrow(() -> new ResourceNotFoundException("PoLineItem", "id", lineItemId));
+        if (!lineItem.getPurchaseOrder().getId().equals(poId)) {
+            throw new BusinessException("Line item does not belong to this PO", "INVALID_ASSOCIATION");
+        }
+
+        PoLineItemOperation targetOp = lineItem.getOperations().stream()
+                .filter(op -> op.getId().equals(opId))
+                .findFirst()
+                .orElseThrow(() -> new ResourceNotFoundException("PoLineItemOperation", "id", opId));
+
+        List<PoLineItemOperation> siblings = lineItem.getOperations().stream()
+                .filter(op -> op.getOperationMaster().getId().equals(targetOp.getOperationMaster().getId())
+                        && op.getSequenceOrder().equals(targetOp.getSequenceOrder()))
+                .collect(Collectors.toList());
+
+        if (siblings.size() <= 1) {
+            throw new BusinessException("Cannot remove the last remaining machine slot for an operation", "CANNOT_REMOVE_LAST");
+        }
+
+        lineItem.getOperations().remove(targetOp);
+        siblings.remove(targetOp);
+
+        int totalQty = lineItem.getQuantity() != null ? lineItem.getQuantity() : 0;
+        rebalanceGroupQuantities(siblings, totalQty);
+
+        lineItem = poLineItemRepository.saveAndFlush(lineItem);
+        return mapToLineItemResponse(lineItem);
     }
 
     @Transactional(readOnly = true)
@@ -623,13 +696,13 @@ public Page<PurchaseOrderResponse> getPurchaseOrders(UUID factoryId, String stat
         // Check for custom operations on the line item
         if (lineItem.getOperations() != null && !lineItem.getOperations().isEmpty()) {
             for (PoLineItemOperation plio : lineItem.getOperations()) {
-                entries.add(new OperationSequenceEntry(plio.getOperationMaster(), plio.getSequenceOrder(), plio.getMachineMaster(), plio.getCycleTimeMins()));
+                entries.add(new OperationSequenceEntry(plio.getOperationMaster(), plio.getSequenceOrder(), plio.getMachineMaster(), plio.getCycleTimeMins(), plio.getAllocatedQuantity()));
             }
         } else {
             // Fall back to gauge master default operations
             List<GaugeMasterOperation> defaults = gaugeMasterService.getDefaultOperationSequenceEntities(gm.getId());
             for (GaugeMasterOperation gmo : defaults) {
-                entries.add(new OperationSequenceEntry(gmo.getOperationMaster(), gmo.getSequenceOrder(), null, gmo.getCycleTimeMins()));
+                entries.add(new OperationSequenceEntry(gmo.getOperationMaster(), gmo.getSequenceOrder(), null, gmo.getCycleTimeMins(), lineItem.getQuantity()));
             }
         }
 
@@ -637,5 +710,5 @@ public Page<PurchaseOrderResponse> getPurchaseOrders(UUID factoryId, String stat
         return entries;
     }
 
-    private record OperationSequenceEntry(OperationMaster operationMaster, int sequenceOrder, com.mes.factory.entity.postgres.MachineMaster machineMaster, java.math.BigDecimal cycleTimeMins) {}
+    private record OperationSequenceEntry(OperationMaster operationMaster, int sequenceOrder, com.mes.factory.entity.postgres.MachineMaster machineMaster, java.math.BigDecimal cycleTimeMins, Integer allocatedQuantity) {}
 }

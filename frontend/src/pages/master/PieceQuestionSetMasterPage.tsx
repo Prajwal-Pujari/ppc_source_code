@@ -1,9 +1,9 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useMemo } from 'react';
 import {
   Plus, Pencil, Trash2, ChevronDown, ChevronRight,
-  Save, X, Settings, Search, AlertCircle,
-  Copy, ShieldCheck, Sparkles, Flag, CheckCircle2,
-  Package, Wrench, Layers, RotateCcw
+  X, Search, Copy, ShieldCheck, Flag, CheckCircle2,
+  Package, Wrench, Layers, SlidersHorizontal, Columns2,
+  FileCheck2, AlertTriangle
 } from 'lucide-react';
 import {
   pieceQuestionSetsApi,
@@ -19,14 +19,17 @@ import type { OperationMaster, GaugeMaster } from '@/types/domain.types';
 import toast from 'react-hot-toast';
 import { useQuery } from '@tanstack/react-query';
 
+type SectionLayout = 'SPLIT' | 'FIRST_ONLY' | 'LAST_ONLY';
+
 export default function PieceQuestionSetMasterPage() {
   const [questionSets, setQuestionSets] = useState<PieceQuestionSet[]>([]);
   const [operations, setOperations] = useState<OperationMaster[]>([]);
   const [gaugeMasters, setGaugeMasters] = useState<GaugeMaster[]>([]);
   const [loading, setLoading] = useState(true);
-  const [filterType, setFilterType] = useState<'ALL' | PieceType>('ALL');
+  const [layoutMode, setLayoutMode] = useState<SectionLayout>('SPLIT');
   const [search, setSearch] = useState('');
-  const [expandedOpId, setExpandedOpId] = useState<string | null>(null);
+  const [partFilter, setPartFilter] = useState<string>('ALL');
+  const [expandedSetIds, setExpandedSetIds] = useState<Set<string>>(new Set());
 
   // Modal State
   const [isModalOpen, setIsModalOpen] = useState(false);
@@ -52,7 +55,7 @@ export default function PieceQuestionSetMasterPage() {
       const [qsRes, opsRes, gmRes] = await Promise.all([
         pieceQuestionSetsApi.getAll(),
         getOperationMasters({ size: 1000, isActive: true }),
-        getGaugeMasters({ size: 1000, isActive: true })
+        getGaugeMasters({ size: 1000, isActive: true }),
       ]);
       setQuestionSets(qsRes.data || []);
       setOperations(opsRes.data?.content || opsRes.data || []);
@@ -65,23 +68,57 @@ export default function PieceQuestionSetMasterPage() {
     }
   };
 
-  // Group question sets by Operation Master
-  const qsByOp = questionSets.reduce<Record<string, PieceQuestionSet[]>>((acc, qs) => {
-    const opId = qs.operationMaster?.id;
-    if (opId) {
-      if (!acc[opId]) acc[opId] = [];
-      acc[opId].push(qs);
-    }
-    return acc;
-  }, {});
+  const toggleExpandSet = (id: string) => {
+    setExpandedSetIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  };
 
-  // Open modal to create a new set for an operation
-  const handleOpenCreate = (op?: OperationMaster, defaultType: PieceType = 'FIRST_PIECE') => {
+  // Filtered sets split cleanly into two independent sections
+  const matchesFilter = (qs: PieceQuestionSet) => {
+    if (partFilter !== 'ALL') {
+      if (partFilter === 'GLOBAL' && qs.gaugeMaster) return false;
+      if (partFilter !== 'GLOBAL' && qs.gaugeMaster?.id !== partFilter) return false;
+    }
+    if (!search.trim()) return true;
+    const term = search.toLowerCase();
+    return (
+      (qs.name || '').toLowerCase().includes(term) ||
+      (qs.operationMaster?.operationName || '').toLowerCase().includes(term) ||
+      (qs.operationMaster?.operationCode || '').toLowerCase().includes(term) ||
+      (qs.gaugeMaster?.gaugeTypeName || '').toLowerCase().includes(term) ||
+      (qs.gaugeMaster?.categoryCode || '').toLowerCase().includes(term)
+    );
+  };
+
+  const firstPieceSets = useMemo(
+    () => questionSets.filter((qs) => (qs.pieceType === 'FIRST_PIECE' || qs.pieceType === 'BOTH') && matchesFilter(qs)),
+    [questionSets, search, partFilter]
+  );
+
+  const lastPieceSets = useMemo(
+    () => questionSets.filter((qs) => (qs.pieceType === 'LAST_PIECE' || qs.pieceType === 'BOTH') && matchesFilter(qs)),
+    [questionSets, search, partFilter]
+  );
+
+  const coveredOpsCount = useMemo(() => {
+    const ids = new Set<string>();
+    questionSets.forEach((qs) => {
+      if (qs.operationMaster?.id) ids.add(qs.operationMaster.id);
+    });
+    return ids.size;
+  }, [questionSets]);
+
+  // Modal Handlers
+  const handleOpenCreate = (defaultType: PieceType, op?: OperationMaster) => {
     const opId = op ? op.id : (operations[0]?.id || '');
     setSelectedOpId(opId);
-    setSelectedGaugeId('');
+    setSelectedGaugeId(partFilter !== 'ALL' && partFilter !== 'GLOBAL' ? partFilter : '');
     setEditingSet({
-      name: op ? `${op.operationName} ${defaultType === 'FIRST_PIECE' ? '1st Piece' : 'Last Piece'} Checklist` : '',
+      name: op ? `${op.operationName} — ${defaultType === 'FIRST_PIECE' ? '1st Piece Setup' : 'Last Piece Closure'}` : '',
       pieceType: defaultType,
       questions: [
         {
@@ -90,14 +127,13 @@ export default function PieceQuestionSetMasterPage() {
           questionType: 'PASS_FAIL',
           isCritical: true,
           checkingMethod: 'Visual / Instrument',
-          expectedAnswer: 'PASS'
-        }
-      ]
+          expectedAnswer: 'PASS',
+        },
+      ],
     });
     setIsModalOpen(true);
   };
 
-  // Open modal to edit an existing set
   const handleOpenEdit = (set: PieceQuestionSet) => {
     setSelectedOpId(set.operationMaster.id);
     setSelectedGaugeId(set.gaugeMaster?.id || '');
@@ -106,14 +142,13 @@ export default function PieceQuestionSetMasterPage() {
       questions: (set.questions || []).map((q, i) => ({
         ...q,
         sequenceOrder: i + 1,
-      }))
+      })),
     });
     setIsModalOpen(true);
   };
 
-  // Delete question set
   const handleDelete = async (id: string, name: string) => {
-    if (!window.confirm(`Are you sure you want to delete checklist "${name}"?`)) return;
+    if (!window.confirm(`Delete checklist "${name}"?`)) return;
     try {
       await pieceQuestionSetsApi.delete(id);
       toast.success('Checklist deleted');
@@ -123,7 +158,6 @@ export default function PieceQuestionSetMasterPage() {
     }
   };
 
-  // Add question to active editing set
   const handleAddQuestion = () => {
     if (!editingSet) return;
     const questions = editingSet.questions || [];
@@ -137,13 +171,12 @@ export default function PieceQuestionSetMasterPage() {
           questionType: 'PASS_FAIL',
           isCritical: false,
           checkingMethod: 'Visual / Instrument',
-          expectedAnswer: 'PASS'
-        }
-      ]
+          expectedAnswer: 'PASS',
+        },
+      ],
     });
   };
 
-  // Update a question field
   const handleUpdateQuestion = (index: number, field: keyof PieceQuestion, value: any) => {
     if (!editingSet) return;
     const questions = [...(editingSet.questions || [])];
@@ -151,17 +184,15 @@ export default function PieceQuestionSetMasterPage() {
     setEditingSet({ ...editingSet, questions });
   };
 
-  // Remove question
   const handleRemoveQuestion = (index: number) => {
     if (!editingSet) return;
     const questions = (editingSet.questions || []).filter((_, i) => i !== index);
     setEditingSet({
       ...editingSet,
-      questions: questions.map((q, i) => ({ ...q, sequenceOrder: i + 1 }))
+      questions: questions.map((q, i) => ({ ...q, sequenceOrder: i + 1 })),
     });
   };
 
-  // Copy parameters from an existing in-process question set for this operation
   const handleCopyFromInProcess = () => {
     if (!selectedOpId) {
       toast.error('Please select an operation first');
@@ -169,10 +200,9 @@ export default function PieceQuestionSetMasterPage() {
     }
     const match = inProcessSets.find((s: any) => s.operationMaster?.id === selectedOpId);
     if (!match || !match.questions || match.questions.length === 0) {
-      toast.error('No in-process question set found for this operation to copy from.');
+      toast.error('No in-process checklist found for this operation');
       return;
     }
-
     const copiedQuestions: PieceQuestion[] = match.questions.map((q: any, i: number) => ({
       sequenceOrder: i + 1,
       questionText: q.questionText,
@@ -185,15 +215,10 @@ export default function PieceQuestionSetMasterPage() {
       isCritical: q.isCritical || false,
       checkingMethod: q.checkingMethod || 'Instrument',
     }));
-
-    setEditingSet((prev) => ({
-      ...prev,
-      questions: copiedQuestions
-    }));
-    toast.success(`Copied ${copiedQuestions.length} parameters from in-process checklist!`);
+    setEditingSet((prev) => ({ ...prev, questions: copiedQuestions }));
+    toast.success(`Copied ${copiedQuestions.length} parameters from in-process checklist`);
   };
 
-  // Save question set
   const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!editingSet?.name?.trim()) {
@@ -205,7 +230,7 @@ export default function PieceQuestionSetMasterPage() {
       return;
     }
     if (!editingSet.questions || editingSet.questions.length === 0) {
-      toast.error('Please add at least one question');
+      toast.error('Please add at least one parameter');
       return;
     }
 
@@ -217,17 +242,17 @@ export default function PieceQuestionSetMasterPage() {
       questions: editingSet.questions.map((q, i) => ({
         ...q,
         sequenceOrder: i + 1,
-      }))
+      })),
     };
 
     try {
       setSaving(true);
       if (editingSet.id) {
         await pieceQuestionSetsApi.update(editingSet.id, payload);
-        toast.success('Checklist updated successfully');
+        toast.success('Checklist updated');
       } else {
         await pieceQuestionSetsApi.create(payload);
-        toast.success('Checklist created successfully');
+        toast.success('Checklist created');
       }
       setIsModalOpen(false);
       setEditingSet(null);
@@ -239,90 +264,545 @@ export default function PieceQuestionSetMasterPage() {
     }
   };
 
-  // Filter operations based on search & filter
-  const filteredOps = operations.filter((op) => {
-    const matchesSearch = op.operationName.toLowerCase().includes(search.toLowerCase()) ||
-                          op.operationCode.toLowerCase().includes(search.toLowerCase());
-    if (!matchesSearch) return false;
-
-    if (filterType === 'ALL') return true;
-    const sets = qsByOp[op.id] || [];
-    return sets.some((s) => s.pieceType === filterType || s.pieceType === 'BOTH');
-  });
-
-  return (
-    <div style={{ maxWidth: 1080, margin: '0 auto', padding: '24px 20px', display: 'flex', flexDirection: 'column', gap: 20 }}>
-      {/* Top Header */}
-      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', flexWrap: 'wrap', gap: 16 }}>
-        <div>
-          <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-            <ShieldCheck size={22} style={{ color: 'var(--copper-bronze, #8B6914)' }} />
-            <h1 style={{ fontSize: 20, fontWeight: 700, color: 'var(--charcoal, #1C1A18)', margin: 0 }}>
-              1st & Last Piece Checklists
-            </h1>
+  const renderChecklistSection = ({
+    type,
+    sectionNumber,
+    title,
+    gateLabel,
+    subtitle,
+    accentColor,
+    accentBg,
+    accentBorder,
+    icon: Icon,
+    sets,
+  }: {
+    type: 'FIRST_PIECE' | 'LAST_PIECE';
+    sectionNumber: string;
+    title: string;
+    gateLabel: string;
+    subtitle: string;
+    accentColor: string;
+    accentBg: string;
+    accentBorder: string;
+    icon: any;
+    sets: PieceQuestionSet[];
+  }) => (
+    <section
+      style={{
+        background: '#FFFFFF',
+        borderRadius: 14,
+        border: '1px solid var(--silk, #E8E2D9)',
+        borderTop: `4px solid ${accentColor}`,
+        boxShadow: '0 4px 20px rgba(28, 26, 24, 0.04)',
+        display: 'flex',
+        flexDirection: 'column',
+        overflow: 'hidden',
+        minHeight: 420,
+      }}
+    >
+      {/* Section Header */}
+      <div
+        style={{
+          padding: '20px 22px 16px',
+          background: 'linear-gradient(180deg, var(--bone-white, #FAF8F5) 0%, #FFFFFF 100%)',
+          borderBottom: '1px solid var(--silk, #E8E2D9)',
+          display: 'flex',
+          justifyContent: 'space-between',
+          alignItems: 'flex-start',
+          gap: 12,
+          flexWrap: 'wrap',
+        }}
+      >
+        <div style={{ display: 'flex', gap: 12, alignItems: 'flex-start' }}>
+          <div
+            style={{
+              width: 40,
+              height: 40,
+              borderRadius: 10,
+              background: accentBg,
+              border: `1px solid ${accentBorder}`,
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'center',
+              color: accentColor,
+              flexShrink: 0,
+            }}
+          >
+            <Icon size={20} />
           </div>
-          <p style={{ fontSize: 13, color: 'var(--ash, #8C857D)', margin: '4px 0 0' }}>
-            Separate, dedicated inspection question sets for First Piece (machine setup) and Last Piece (end-of-shift) audits.
-          </p>
+          <div>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+              <span
+                style={{
+                  fontFamily: "'JetBrains Mono', monospace",
+                  fontSize: 10,
+                  fontWeight: 700,
+                  letterSpacing: '0.1em',
+                  color: accentColor,
+                  background: accentBg,
+                  border: `1px solid ${accentBorder}`,
+                  padding: '2px 7px',
+                  borderRadius: 4,
+                  textTransform: 'uppercase',
+                }}
+              >
+                {sectionNumber} · {gateLabel}
+              </span>
+              <span
+                style={{
+                  fontFamily: "'JetBrains Mono', monospace",
+                  fontSize: 11,
+                  fontWeight: 700,
+                  color: 'var(--slate, #4A4540)',
+                }}
+              >
+                {sets.length} {sets.length === 1 ? 'Set' : 'Sets'}
+              </span>
+            </div>
+            <h2 style={{ fontSize: 17, fontWeight: 800, color: 'var(--charcoal, #1C1A18)', margin: '6px 0 2px', letterSpacing: '-0.01em' }}>
+              {title}
+            </h2>
+            <p style={{ fontSize: 12, color: 'var(--ash, #8C857D)', margin: 0 }}>{subtitle}</p>
+          </div>
         </div>
 
         <button
           type="button"
-          onClick={() => handleOpenCreate(undefined, 'FIRST_PIECE')}
+          onClick={() => handleOpenCreate(type)}
           style={{
-            display: 'flex',
+            display: 'inline-flex',
             alignItems: 'center',
-            gap: 8,
-            padding: '9px 18px',
+            gap: 6,
+            padding: '8px 14px',
             borderRadius: 8,
-            fontSize: 13,
+            fontSize: 12,
             fontWeight: 700,
             cursor: 'pointer',
-            background: 'var(--copper-bronze, #8B6914)',
+            background: accentColor,
             color: '#FFFFFF',
             border: 'none',
-            boxShadow: '0 2px 6px rgba(139,105,20,0.25)',
+            boxShadow: '0 2px 6px rgba(28, 26, 24, 0.12)',
+            whiteSpace: 'nowrap',
           }}
         >
-          <Plus size={16} />
-          Create New Checklist
+          <Plus size={14} />
+          {type === 'FIRST_PIECE' ? 'Add 1st Piece Set' : 'Add Last Piece Set'}
         </button>
       </div>
 
-      {/* Filter Tabs & Search */}
-      <div style={{
-        backgroundColor: '#FFFFFF',
-        borderRadius: 10,
-        border: '1px solid var(--silk, #E8E2D9)',
-        padding: '12px 16px',
-        display: 'flex',
-        justifyContent: 'space-between',
-        alignItems: 'center',
-        flexWrap: 'wrap',
-        gap: 12
-      }}>
-        {/* Type Toggle Tabs */}
-        <div style={{
-          display: 'flex',
-          backgroundColor: 'var(--linen, #EEE9E1)',
-          padding: 3,
-          borderRadius: 8,
+      {/* Section Cards Body */}
+      <div style={{ padding: 16, display: 'flex', flexDirection: 'column', gap: 10, flex: 1, background: 'var(--bone-white, #FAF8F5)' }}>
+        {loading ? (
+          <div style={{ padding: 40, textAlign: 'center', color: 'var(--ash, #8C857D)', fontSize: 13 }}>
+            Loading checklists...
+          </div>
+        ) : sets.length === 0 ? (
+          <div
+            style={{
+              padding: '44px 20px',
+              textAlign: 'center',
+              background: '#FFFFFF',
+              borderRadius: 10,
+              border: '1px dashed var(--stone, #C8C2B8)',
+              display: 'flex',
+              flexDirection: 'column',
+              alignItems: 'center',
+              gap: 10,
+            }}
+          >
+            <FileCheck2 size={28} style={{ color: 'var(--stone, #C8C2B8)' }} />
+            <div>
+              <p style={{ margin: 0, fontSize: 13, fontWeight: 700, color: 'var(--charcoal, #1C1A18)' }}>
+                No {type === 'FIRST_PIECE' ? 'First Piece' : 'Last Piece'} checklists yet
+              </p>
+              <p style={{ margin: '4px 0 0', fontSize: 12, color: 'var(--ash, #8C857D)' }}>
+                Create a dedicated template for this gate or adjust your search filter.
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => handleOpenCreate(type)}
+              style={{
+                marginTop: 4,
+                padding: '6px 14px',
+                borderRadius: 6,
+                border: `1px solid ${accentBorder}`,
+                background: accentBg,
+                color: accentColor,
+                fontSize: 12,
+                fontWeight: 700,
+                cursor: 'pointer',
+              }}
+            >
+              Create First Template
+            </button>
+          </div>
+        ) : (
+          sets.map((qs) => {
+            const isExpanded = expandedSetIds.has(qs.id!);
+            const isUniversal = qs.pieceType === 'BOTH';
+            const qCount = qs.questions?.length || 0;
+            const critCount = (qs.questions || []).filter((q) => q.isCritical).length;
+
+            return (
+              <div
+                key={`${type}-${qs.id}`}
+                style={{
+                  background: '#FFFFFF',
+                  borderRadius: 10,
+                  border: '1px solid var(--silk, #E8E2D9)',
+                  overflow: 'hidden',
+                  transition: 'box-shadow 0.15s ease',
+                  boxShadow: isExpanded ? '0 4px 14px rgba(28,26,24,0.06)' : '0 1px 2px rgba(28,26,24,0.02)',
+                }}
+              >
+                <div
+                  onClick={() => toggleExpandSet(qs.id!)}
+                  style={{
+                    padding: '14px 16px',
+                    cursor: 'pointer',
+                    display: 'flex',
+                    justifyContent: 'space-between',
+                    alignItems: 'flex-start',
+                    gap: 12,
+                  }}
+                >
+                  <div style={{ display: 'flex', gap: 10, alignItems: 'flex-start', minWidth: 0, flex: 1 }}>
+                    <div style={{ marginTop: 2, color: 'var(--ash, #8C857D)' }}>
+                      {isExpanded ? <ChevronDown size={16} /> : <ChevronRight size={16} />}
+                    </div>
+                    <div style={{ minWidth: 0, flex: 1 }}>
+                      <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                        <span style={{ fontSize: 14, fontWeight: 700, color: 'var(--charcoal, #1C1A18)' }}>
+                          {qs.name}
+                        </span>
+                        {isUniversal && (
+                          <span
+                            style={{
+                              fontFamily: "'JetBrains Mono', monospace",
+                              fontSize: 9,
+                              fontWeight: 700,
+                              padding: '2px 6px',
+                              borderRadius: 4,
+                              background: '#ECFDF5',
+                              color: '#047857',
+                              border: '1px solid #A7F3D0',
+                              textTransform: 'uppercase',
+                            }}
+                          >
+                            Shared (1st & Last)
+                          </span>
+                        )}
+                      </div>
+
+                      {/* Metadata chips */}
+                      <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap', marginTop: 7 }}>
+                        <span
+                          style={{
+                            display: 'inline-flex',
+                            alignItems: 'center',
+                            gap: 4,
+                            fontSize: 11,
+                            fontWeight: 600,
+                            padding: '2px 8px',
+                            borderRadius: 5,
+                            background: 'var(--linen, #EEE9E1)',
+                            color: 'var(--charcoal, #1C1A18)',
+                          }}
+                        >
+                          <Wrench size={11} style={{ color: 'var(--copper-bronze, #8B6914)' }} />
+                          {qs.operationMaster?.operationName}
+                          {qs.operationMaster?.operationCode ? ` (${qs.operationMaster.operationCode})` : ''}
+                        </span>
+
+                        <span
+                          style={{
+                            display: 'inline-flex',
+                            alignItems: 'center',
+                            gap: 4,
+                            fontSize: 11,
+                            fontWeight: 600,
+                            padding: '2px 8px',
+                            borderRadius: 5,
+                            background: qs.gaugeMaster ? 'rgba(139,105,20,0.08)' : 'var(--bone-white, #FAF8F5)',
+                            color: qs.gaugeMaster ? 'var(--copper-dark, #6F5100)' : 'var(--ash, #8C857D)',
+                            border: '1px solid var(--silk, #E8E2D9)',
+                          }}
+                        >
+                          <Package size={11} />
+                          {qs.gaugeMaster ? qs.gaugeMaster.gaugeTypeName : 'All Parts'}
+                        </span>
+
+                        <span
+                          style={{
+                            fontFamily: "'JetBrains Mono', monospace",
+                            fontSize: 11,
+                            color: 'var(--slate, #4A4540)',
+                            fontWeight: 600,
+                          }}
+                        >
+                          {qCount} {qCount === 1 ? 'Check' : 'Checks'}
+                          {critCount > 0 ? ` · ${critCount} Critical` : ''}
+                        </span>
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* Card Actions */}
+                  <div style={{ display: 'flex', gap: 6, flexShrink: 0 }} onClick={(e) => e.stopPropagation()}>
+                    <button
+                      type="button"
+                      onClick={() => handleOpenEdit(qs)}
+                      style={{
+                        padding: '6px 10px',
+                        borderRadius: 6,
+                        border: '1px solid var(--silk, #E8E2D9)',
+                        background: 'var(--bone-white, #FAF8F5)',
+                        color: 'var(--charcoal, #1C1A18)',
+                        fontSize: 11,
+                        fontWeight: 700,
+                        cursor: 'pointer',
+                        display: 'inline-flex',
+                        alignItems: 'center',
+                        gap: 4,
+                      }}
+                    >
+                      <Pencil size={12} />
+                      Edit
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleDelete(qs.id!, qs.name)}
+                      title="Delete Checklist"
+                      style={{
+                        padding: '6px 8px',
+                        borderRadius: 6,
+                        border: '1px solid rgba(185,28,28,0.25)',
+                        background: '#FEF2F2',
+                        color: '#B91C1C',
+                        cursor: 'pointer',
+                        display: 'inline-flex',
+                        alignItems: 'center',
+                      }}
+                    >
+                      <Trash2 size={13} />
+                    </button>
+                  </div>
+                </div>
+
+                {/* Expanded Parameter Preview */}
+                {isExpanded && (
+                  <div
+                    style={{
+                      borderTop: '1px solid var(--silk, #E8E2D9)',
+                      background: 'var(--bone-white, #FAF8F5)',
+                      padding: '12px 16px',
+                      display: 'flex',
+                      flexDirection: 'column',
+                      gap: 6,
+                    }}
+                  >
+                    {(qs.questions || []).length === 0 ? (
+                      <div style={{ fontSize: 12, color: 'var(--ash, #8C857D)', fontStyle: 'italic' }}>
+                        No parameters defined yet.
+                      </div>
+                    ) : (
+                      (qs.questions || []).map((q, idx) => (
+                        <div
+                          key={q.id || idx}
+                          style={{
+                            display: 'flex',
+                            justifyContent: 'space-between',
+                            alignItems: 'center',
+                            gap: 10,
+                            padding: '8px 10px',
+                            background: '#FFFFFF',
+                            borderRadius: 6,
+                            border: '1px solid var(--silk, #E8E2D9)',
+                            fontSize: 12,
+                          }}
+                        >
+                          <div style={{ display: 'flex', alignItems: 'center', gap: 8, minWidth: 0 }}>
+                            <span
+                              style={{
+                                fontFamily: "'JetBrains Mono', monospace",
+                                fontSize: 10,
+                                fontWeight: 700,
+                                color: accentColor,
+                                minWidth: 22,
+                              }}
+                            >
+                              {String(idx + 1).padStart(2, '0')}
+                            </span>
+                            <span style={{ fontWeight: 600, color: 'var(--charcoal, #1C1A18)' }}>
+                              {q.questionText}
+                            </span>
+                            {q.isCritical && (
+                              <span
+                                style={{
+                                  fontSize: 9,
+                                  fontWeight: 700,
+                                  padding: '1px 5px',
+                                  borderRadius: 3,
+                                  background: '#FEE2E2',
+                                  color: '#B91C1C',
+                                  textTransform: 'uppercase',
+                                }}
+                              >
+                                Critical
+                              </span>
+                            )}
+                          </div>
+                          <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexShrink: 0 }}>
+                            {q.questionType === 'NUMERIC' && (q.minValue != null || q.maxValue != null) && (
+                              <span
+                                style={{
+                                  fontFamily: "'JetBrains Mono', monospace",
+                                  fontSize: 11,
+                                  fontWeight: 700,
+                                  color: 'var(--copper-dark, #6F5100)',
+                                  background: 'var(--linen, #EEE9E1)',
+                                  padding: '2px 7px',
+                                  borderRadius: 4,
+                                }}
+                              >
+                                {q.minValue ?? '-'} to {q.maxValue ?? '-'} {q.unit || ''}
+                              </span>
+                            )}
+                            <span
+                              style={{
+                                fontSize: 10,
+                                fontWeight: 600,
+                                color: 'var(--ash, #8C857D)',
+                                fontFamily: "'JetBrains Mono', monospace",
+                              }}
+                            >
+                              {q.checkingMethod || q.questionType}
+                            </span>
+                          </div>
+                        </div>
+                      ))
+                    )}
+                  </div>
+                )}
+              </div>
+            );
+          })
+        )}
+      </div>
+    </section>
+  );
+
+  return (
+    <div style={{ maxWidth: 1440, margin: '0 auto', padding: '24px 24px 48px', display: 'flex', flexDirection: 'column', gap: 20 }}>
+      {/* Editorial Top Header */}
+      <div
+        style={{
+          background: '#FFFFFF',
+          borderRadius: 14,
           border: '1px solid var(--silk, #E8E2D9)',
-          gap: 2
-        }}>
+          padding: '22px 26px',
+          display: 'flex',
+          justifyContent: 'space-between',
+          alignItems: 'center',
+          flexWrap: 'wrap',
+          gap: 18,
+          boxShadow: '0 2px 12px rgba(28, 26, 24, 0.03)',
+        }}
+      >
+        <div>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 6 }}>
+            <span
+              style={{
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: 6,
+                fontSize: 10,
+                fontWeight: 700,
+                letterSpacing: '0.1em',
+                textTransform: 'uppercase',
+                color: 'var(--copper-bronze, #8B6914)',
+                background: 'rgba(139, 105, 20, 0.1)',
+                padding: '3px 10px',
+                borderRadius: 20,
+              }}
+            >
+              <ShieldCheck size={12} /> Quality Gate Templates
+            </span>
+          </div>
+          <h1 style={{ fontSize: 22, fontWeight: 800, color: 'var(--charcoal, #1C1A18)', margin: 0, letterSpacing: '-0.02em' }}>
+            First Piece & Last Piece Checklists
+          </h1>
+          <p style={{ fontSize: 13, color: 'var(--ash, #8C857D)', margin: '4px 0 0' }}>
+            Configure independent pre-production setup checks and post-production batch closure checks per operation and part.
+          </p>
+        </div>
+
+        {/* Live Architectural KPI Strip */}
+        <div style={{ display: 'flex', alignItems: 'center', gap: 12, flexWrap: 'wrap' }}>
           {[
-            { key: 'ALL', label: 'All Checklists', icon: Layers },
-            { key: 'FIRST_PIECE', label: '1st Piece Checklists', icon: Sparkles, color: '#1E40AF' },
-            { key: 'LAST_PIECE', label: 'Last Piece Checklists', icon: Flag, color: '#B45309' },
-            { key: 'BOTH', label: 'Both (Universal)', icon: CheckCircle2, color: '#047857' }
+            { label: '1st Piece Sets', value: firstPieceSets.length, color: '#1E3A8A' },
+            { label: 'Last Piece Sets', value: lastPieceSets.length, color: '#8B6914' },
+            { label: 'Operations Covered', value: `${coveredOpsCount}/${operations.length}`, color: '#166534' },
+          ].map((stat) => (
+            <div
+              key={stat.label}
+              style={{
+                padding: '10px 16px',
+                borderRadius: 10,
+                background: 'var(--bone-white, #FAF8F5)',
+                border: '1px solid var(--silk, #E8E2D9)',
+                minWidth: 118,
+              }}
+            >
+              <div style={{ fontSize: 10, fontWeight: 700, textTransform: 'uppercase', letterSpacing: '0.06em', color: 'var(--ash, #8C857D)' }}>
+                {stat.label}
+              </div>
+              <div style={{ fontFamily: "'JetBrains Mono', monospace", fontSize: 20, fontWeight: 800, color: stat.color, marginTop: 2 }}>
+                {stat.value}
+              </div>
+            </div>
+          ))}
+        </div>
+      </div>
+
+      {/* Control Toolbar: View Switcher + Part Filter + Search */}
+      <div
+        style={{
+          background: '#FFFFFF',
+          borderRadius: 12,
+          border: '1px solid var(--silk, #E8E2D9)',
+          padding: '12px 16px',
+          display: 'flex',
+          justifyContent: 'space-between',
+          alignItems: 'center',
+          flexWrap: 'wrap',
+          gap: 12,
+        }}
+      >
+        {/* Layout Switcher */}
+        <div
+          style={{
+            display: 'flex',
+            background: 'var(--linen, #EEE9E1)',
+            padding: 3,
+            borderRadius: 8,
+            border: '1px solid var(--silk, #E8E2D9)',
+            gap: 2,
+          }}
+        >
+          {[
+            { key: 'SPLIT', label: 'Split View (1st & Last)', icon: Columns2 },
+            { key: 'FIRST_ONLY', label: '1st Piece Only', icon: ShieldCheck },
+            { key: 'LAST_ONLY', label: 'Last Piece Only', icon: Flag },
           ].map((tab) => {
             const Icon = tab.icon;
-            const active = filterType === tab.key;
+            const active = layoutMode === tab.key;
             return (
               <button
                 key={tab.key}
                 type="button"
-                onClick={() => setFilterType(tab.key as any)}
+                onClick={() => setLayoutMode(tab.key as SectionLayout)}
                 style={{
                   display: 'flex',
                   alignItems: 'center',
@@ -333,379 +813,172 @@ export default function PieceQuestionSetMasterPage() {
                   fontSize: 12,
                   fontWeight: active ? 700 : 500,
                   cursor: 'pointer',
-                  backgroundColor: active ? '#FFFFFF' : 'transparent',
-                  color: active ? 'var(--charcoal, #1C1A18)' : 'var(--ash, #8C857D)',
-                  boxShadow: active ? '0 1px 3px rgba(0,0,0,0.1)' : 'none',
-                  transition: 'all 0.15s ease'
+                  background: active ? '#FFFFFF' : 'transparent',
+                  color: active ? 'var(--charcoal, #1C1A18)' : 'var(--slate, #4A4540)',
+                  boxShadow: active ? '0 1px 3px rgba(0,0,0,0.08)' : 'none',
                 }}
               >
-                <Icon size={13} style={{ color: active && tab.color ? tab.color : 'inherit' }} />
-                <span>{tab.label}</span>
+                <Icon size={13} />
+                {tab.label}
               </button>
             );
           })}
         </div>
 
-        {/* Search */}
-        <div style={{ position: 'relative', width: 260 }}>
-          <Search size={14} style={{ position: 'absolute', left: 10, top: '50%', transform: 'translateY(-50%)', color: 'var(--stone, #C8C2B8)' }} />
-          <input
-            type="text"
-            placeholder="Search operations, codes..."
-            value={search}
-            onChange={(e) => setSearch(e.target.value)}
-            style={{
-              width: '100%',
-              paddingLeft: 30,
-              paddingRight: 10,
-              height: 34,
-              fontSize: 12,
-              borderRadius: 6,
-              border: '1px solid var(--silk, #E8E2D9)',
-              backgroundColor: 'var(--bone-white, #FAF8F5)',
-              color: 'var(--charcoal, #1C1A18)',
-              outline: 'none'
-            }}
-          />
+        {/* Right Filters */}
+        <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+            <SlidersHorizontal size={13} style={{ color: 'var(--ash, #8C857D)' }} />
+            <select
+              value={partFilter}
+              onChange={(e) => setPartFilter(e.target.value)}
+              style={{
+                height: 36,
+                padding: '0 10px',
+                borderRadius: 8,
+                border: '1px solid var(--silk, #E8E2D9)',
+                background: 'var(--bone-white, #FAF8F5)',
+                fontSize: 12,
+                fontWeight: 600,
+                color: 'var(--charcoal, #1C1A18)',
+                outline: 'none',
+              }}
+            >
+              <option value="ALL">All Parts</option>
+              <option value="GLOBAL">Global (Operation-Wide)</option>
+              {gaugeMasters.map((gm) => (
+                <option key={gm.id} value={gm.id}>
+                  {gm.gaugeTypeName} {gm.categoryCode ? `(${gm.categoryCode})` : ''}
+                </option>
+              ))}
+            </select>
+          </div>
+
+          <div style={{ position: 'relative', width: 260 }}>
+            <Search size={14} style={{ position: 'absolute', left: 10, top: '50%', transform: 'translateY(-50%)', color: 'var(--ash, #8C857D)' }} />
+            <input
+              type="text"
+              placeholder="Search checklist, operation, part..."
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+              style={{
+                width: '100%',
+                paddingLeft: 32,
+                paddingRight: 10,
+                height: 36,
+                fontSize: 12,
+                borderRadius: 8,
+                border: '1px solid var(--silk, #E8E2D9)',
+                background: 'var(--bone-white, #FAF8F5)',
+                color: 'var(--charcoal, #1C1A18)',
+                outline: 'none',
+              }}
+            />
+          </div>
         </div>
       </div>
 
-      {/* Operations & Question Sets List */}
-      <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
-        {loading ? (
-          <div style={{ padding: 48, textAlign: 'center', color: 'var(--ash, #8C857D)', fontSize: 13 }}>
-            Loading piece checklists...
-          </div>
-        ) : filteredOps.length === 0 ? (
-          <div style={{
-            padding: 48,
-            textAlign: 'center',
-            backgroundColor: '#FFFFFF',
-            borderRadius: 10,
-            border: '1px dashed var(--silk, #E8E2D9)',
-            color: 'var(--ash, #8C857D)'
-          }}>
-            <p style={{ fontSize: 14, fontWeight: 600 }}>No operations found matching filter</p>
-          </div>
-        ) : (
-          filteredOps.map((op) => {
-            const allOpSets = qsByOp[op.id] || [];
-            const displaySets = filterType === 'ALL'
-              ? allOpSets
-              : allOpSets.filter((s) => s.pieceType === filterType || s.pieceType === 'BOTH');
-            const isExpanded = expandedOpId === op.id;
+      {/* Dedicated Separate Sections: First Piece vs Last Piece */}
+      <div
+        style={{
+          display: 'grid',
+          gridTemplateColumns: layoutMode === 'SPLIT' ? 'repeat(auto-fit, minmax(min(100%, 520px), 1fr))' : '1fr',
+          gap: 22,
+          alignItems: 'start',
+        }}
+      >
+        {(layoutMode === 'SPLIT' || layoutMode === 'FIRST_ONLY') &&
+          renderChecklistSection({
+            type: 'FIRST_PIECE',
+            sectionNumber: 'GATE 01',
+            title: 'First Piece Inspection Checklists',
+            gateLabel: 'Setup Approval',
+            subtitle: 'Verified before full production starts to validate tooling, offsets, and first-off dimensions.',
+            accentColor: '#1E3A8A',
+            accentBg: '#EFF6FF',
+            accentBorder: '#BFDBFE',
+            icon: ShieldCheck,
+            sets: firstPieceSets,
+          })}
 
-            const fpCount = allOpSets.filter((s) => s.pieceType === 'FIRST_PIECE' || s.pieceType === 'BOTH').length;
-            const lpCount = allOpSets.filter((s) => s.pieceType === 'LAST_PIECE' || s.pieceType === 'BOTH').length;
-
-            return (
-              <div
-                key={op.id}
-                style={{
-                  backgroundColor: '#FFFFFF',
-                  borderRadius: 10,
-                  border: '1px solid var(--silk, #E8E2D9)',
-                  overflow: 'hidden',
-                  boxShadow: '0 1px 3px rgba(0,0,0,0.03)'
-                }}
-              >
-                {/* Operation Row Header */}
-                <div style={{
-                  padding: '14px 18px',
-                  display: 'flex',
-                  justifyContent: 'space-between',
-                  alignItems: 'center',
-                  flexWrap: 'wrap',
-                  gap: 12,
-                  backgroundColor: isExpanded ? 'var(--bone-white, #FAF8F5)' : '#FFFFFF',
-                  borderBottom: isExpanded ? '1px solid var(--silk, #E8E2D9)' : 'none',
-                  cursor: 'pointer'
-                }}
-                onClick={() => setExpandedOpId(isExpanded ? null : op.id)}
-                >
-                  <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
-                    <button
-                      type="button"
-                      style={{ background: 'none', border: 'none', cursor: 'pointer', padding: 0, color: 'var(--slate, #4A4540)' }}
-                    >
-                      {isExpanded ? <ChevronDown size={18} /> : <ChevronRight size={18} />}
-                    </button>
-                    <div>
-                      <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-                        <h3 style={{ fontSize: 15, fontWeight: 700, margin: 0, color: 'var(--charcoal, #1C1A18)' }}>
-                          {op.operationName}
-                        </h3>
-                        <span style={{
-                          fontSize: 11,
-                          fontFamily: "'JetBrains Mono', monospace",
-                          fontWeight: 700,
-                          padding: '1px 6px',
-                          borderRadius: 4,
-                          backgroundColor: 'var(--linen, #EEE9E1)',
-                          color: 'var(--copper-dark, #6F5100)'
-                        }}>
-                          {op.operationCode}
-                        </span>
-                        {op.department && (
-                          <span style={{ fontSize: 11, color: 'var(--ash, #8C857D)' }}>
-                            ({op.department})
-                          </span>
-                        )}
-                      </div>
-                    </div>
-                  </div>
-
-                  {/* Badges & Actions */}
-                  <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
-                    <div style={{ display: 'flex', gap: 8 }}>
-                      <span style={{
-                        fontSize: 11,
-                        padding: '3px 8px',
-                        borderRadius: 6,
-                        backgroundColor: fpCount > 0 ? '#DBEAFE' : 'var(--linen, #EEE9E1)',
-                        color: fpCount > 0 ? '#1E40AF' : 'var(--ash, #8C857D)',
-                        fontWeight: 700,
-                        display: 'flex',
-                        alignItems: 'center',
-                        gap: 4
-                      }}>
-                        <Sparkles size={11} />
-                        1st Piece: {fpCount}
-                      </span>
-                      <span style={{
-                        fontSize: 11,
-                        padding: '3px 8px',
-                        borderRadius: 6,
-                        backgroundColor: lpCount > 0 ? '#FEF3C7' : 'var(--linen, #EEE9E1)',
-                        color: lpCount > 0 ? '#92400E' : 'var(--ash, #8C857D)',
-                        fontWeight: 700,
-                        display: 'flex',
-                        alignItems: 'center',
-                        gap: 4
-                      }}>
-                        <Flag size={11} />
-                        Last Piece: {lpCount}
-                      </span>
-                    </div>
-
-                    <div style={{ display: 'flex', gap: 6 }} onClick={(e) => e.stopPropagation()}>
-                      <button
-                        type="button"
-                        onClick={() => handleOpenCreate(op, 'FIRST_PIECE')}
-                        style={{
-                          padding: '5px 10px',
-                          borderRadius: 6,
-                          fontSize: 11,
-                          fontWeight: 700,
-                          cursor: 'pointer',
-                          backgroundColor: '#EFF6FF',
-                          color: '#1D4ED8',
-                          border: '1px solid #BFDBFE',
-                          display: 'flex',
-                          alignItems: 'center',
-                          gap: 4
-                        }}
-                      >
-                        <Plus size={12} />
-                        + 1st Piece
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => handleOpenCreate(op, 'LAST_PIECE')}
-                        style={{
-                          padding: '5px 10px',
-                          borderRadius: 6,
-                          fontSize: 11,
-                          fontWeight: 700,
-                          cursor: 'pointer',
-                          backgroundColor: '#FFFBEB',
-                          color: '#B45309',
-                          border: '1px solid #FDE68A',
-                          display: 'flex',
-                          alignItems: 'center',
-                          gap: 4
-                        }}
-                      >
-                        <Plus size={12} />
-                        + Last Piece
-                      </button>
-                    </div>
-                  </div>
-                </div>
-
-                {/* Expanded Question Sets List */}
-                {isExpanded && (
-                  <div style={{ padding: '14px 18px', display: 'flex', flexDirection: 'column', gap: 10 }}>
-                    {displaySets.length === 0 ? (
-                      <div style={{
-                        padding: 24,
-                        textAlign: 'center',
-                        color: 'var(--ash, #8C857D)',
-                        fontSize: 12,
-                        backgroundColor: 'var(--warm-white, #F5F2ED)',
-                        borderRadius: 8
-                      }}>
-                        No piece checklists configured for this operation yet. Click "+ 1st Piece" or "+ Last Piece" to add.
-                      </div>
-                    ) : (
-                      displaySets.map((qs) => {
-                        const isFP = qs.pieceType === 'FIRST_PIECE';
-                        const isLP = qs.pieceType === 'LAST_PIECE';
-
-                        return (
-                          <div
-                            key={qs.id}
-                            style={{
-                              padding: '12px 16px',
-                              borderRadius: 8,
-                              border: '1px solid var(--silk, #E8E2D9)',
-                              backgroundColor: '#FFFFFF',
-                              display: 'flex',
-                              justifyContent: 'space-between',
-                              alignItems: 'center',
-                              flexWrap: 'wrap',
-                              gap: 12
-                            }}
-                          >
-                            <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
-                              <span style={{
-                                padding: '3px 8px',
-                                borderRadius: 4,
-                                fontSize: 10,
-                                fontWeight: 800,
-                                fontFamily: "'JetBrains Mono', monospace",
-                                backgroundColor: isFP ? '#DBEAFE' : isLP ? '#FEF3C7' : '#D1FAE5',
-                                color: isFP ? '#1E40AF' : isLP ? '#92400E' : '#065F46',
-                                border: isFP ? '1px solid #93C5FD' : isLP ? '1px solid #FCD34D' : '1px solid #6EE7B7'
-                              }}>
-                                {isFP ? '1ST PIECE' : isLP ? 'LAST PIECE' : 'UNIVERSAL'}
-                              </span>
-
-                              <div>
-                                <span style={{ fontSize: 13, fontWeight: 700, color: 'var(--charcoal, #1C1A18)' }}>
-                                  {qs.name}
-                                </span>
-                                {qs.gaugeMaster && (
-                                  <span style={{ fontSize: 11, color: 'var(--copper-bronze, #8B6914)', marginLeft: 8, fontWeight: 600 }}>
-                                    &bull; Part: {qs.gaugeMaster.gaugeTypeName} {qs.gaugeMaster.categoryCode ? `(${qs.gaugeMaster.categoryCode})` : ''}
-                                  </span>
-                                )}
-                                <div style={{ fontSize: 11, color: 'var(--ash, #8C857D)', marginTop: 2 }}>
-                                  {qs.questions?.length || 0} parameter{(qs.questions?.length || 0) === 1 ? '' : 's'} configured
-                                </div>
-                              </div>
-                            </div>
-
-                            <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-                              <button
-                                type="button"
-                                onClick={() => handleOpenEdit(qs)}
-                                style={{
-                                  padding: '5px 12px',
-                                  borderRadius: 6,
-                                  border: '1px solid var(--silk, #E8E2D9)',
-                                  backgroundColor: '#FFFFFF',
-                                  color: 'var(--charcoal, #1C1A18)',
-                                  fontSize: 11,
-                                  fontWeight: 600,
-                                  cursor: 'pointer',
-                                  display: 'flex',
-                                  alignItems: 'center',
-                                  gap: 4
-                                }}
-                              >
-                                <Pencil size={12} />
-                                Edit Parameters
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() => handleDelete(qs.id!, qs.name)}
-                                style={{
-                                  padding: '5px 8px',
-                                  borderRadius: 6,
-                                  border: '1px solid #FCA5A5',
-                                  backgroundColor: '#FEF2F2',
-                                  color: '#DC2626',
-                                  fontSize: 11,
-                                  cursor: 'pointer'
-                                }}
-                                title="Delete Checklist"
-                              >
-                                <Trash2 size={13} />
-                              </button>
-                            </div>
-                          </div>
-                        );
-                      })
-                    )}
-                  </div>
-                )}
-              </div>
-            );
-          })
-        )}
+        {(layoutMode === 'SPLIT' || layoutMode === 'LAST_ONLY') &&
+          renderChecklistSection({
+            type: 'LAST_PIECE',
+            sectionNumber: 'GATE 02',
+            title: 'Last Piece Inspection Checklists',
+            gateLabel: 'Batch Closure',
+            subtitle: 'Verified at end-of-shift or batch completion to confirm zero tool wear drift across the run.',
+            accentColor: '#8B6914',
+            accentBg: 'rgba(139, 105, 20, 0.08)',
+            accentBorder: 'rgba(139, 105, 20, 0.28)',
+            icon: Flag,
+            sets: lastPieceSets,
+          })}
       </div>
 
-      {/* ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
-       *  CREATE / EDIT MODAL
-       * ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━ */}
+      {/* Create / Edit Modal */}
       {isModalOpen && editingSet && (
-        <div style={{
-          position: 'fixed',
-          top: 0,
-          left: 0,
-          right: 0,
-          bottom: 0,
-          backgroundColor: 'rgba(0,0,0,0.4)',
-          display: 'flex',
-          alignItems: 'center',
-          justifyContent: 'center',
-          zIndex: 9999,
-          padding: 20
-        }}>
-          <div style={{
-            backgroundColor: '#FFFFFF',
-            borderRadius: 12,
-            width: '100%',
-            maxWidth: 820,
-            maxHeight: '90vh',
+        <div
+          style={{
+            position: 'fixed',
+            inset: 0,
+            backgroundColor: 'rgba(28, 26, 24, 0.45)',
+            backdropFilter: 'blur(3px)',
             display: 'flex',
-            flexDirection: 'column',
-            overflow: 'hidden',
-            boxShadow: '0 20px 25px -5px rgba(0, 0, 0, 0.1)'
-          }}>
-            {/* Modal Header */}
-            <div style={{
-              padding: '16px 20px',
-              borderBottom: '1px solid var(--silk, #E8E2D9)',
+            alignItems: 'center',
+            justifyContent: 'center',
+            zIndex: 9999,
+            padding: 20,
+          }}
+        >
+          <div
+            style={{
+              backgroundColor: '#FFFFFF',
+              borderRadius: 14,
+              width: '100%',
+              maxWidth: 840,
+              maxHeight: '90vh',
               display: 'flex',
-              justifyContent: 'space-between',
-              alignItems: 'center'
-            }}>
+              flexDirection: 'column',
+              overflow: 'hidden',
+              border: '1px solid var(--silk, #E8E2D9)',
+              boxShadow: '0 24px 48px rgba(28, 26, 24, 0.18)',
+            }}
+          >
+            {/* Modal Header */}
+            <div
+              style={{
+                padding: '18px 22px',
+                borderBottom: '1px solid var(--silk, #E8E2D9)',
+                background: 'var(--bone-white, #FAF8F5)',
+                display: 'flex',
+                justifyContent: 'space-between',
+                alignItems: 'center',
+              }}
+            >
               <div>
-                <h3 style={{ fontSize: 16, fontWeight: 700, margin: 0, color: 'var(--charcoal, #1C1A18)' }}>
+                <h3 style={{ fontSize: 16, fontWeight: 800, margin: 0, color: 'var(--charcoal, #1C1A18)' }}>
                   {editingSet.id ? 'Edit Piece Inspection Checklist' : 'New Piece Inspection Checklist'}
                 </h3>
-                <p style={{ fontSize: 11, color: 'var(--ash, #8C857D)', margin: '2px 0 0' }}>
-                  Independent checklist parameters pulled during 1st Piece or Last Piece inspection.
+                <p style={{ fontSize: 12, color: 'var(--ash, #8C857D)', margin: '2px 0 0' }}>
+                  Parameters configured here appear automatically during First Piece or Last Piece inspection.
                 </p>
               </div>
               <button
                 type="button"
                 onClick={() => setIsModalOpen(false)}
-                style={{ background: 'none', border: 'none', cursor: 'pointer', color: 'var(--ash, #8C857D)' }}
+                style={{ background: 'none', border: 'none', cursor: 'pointer', color: 'var(--ash, #8C857D)', padding: 4 }}
               >
                 <X size={18} />
               </button>
             </div>
 
-            {/* Modal Body Form */}
-            <form onSubmit={handleSave} style={{ flex: 1, overflowY: 'auto', padding: 20, display: 'flex', flexDirection: 'column', gap: 16 }}>
-              {/* Top Row: Type + Name */}
+            {/* Modal Form */}
+            <form onSubmit={handleSave} style={{ flex: 1, overflowY: 'auto', padding: 22, display: 'flex', flexDirection: 'column', gap: 16 }}>
               <div style={{ display: 'grid', gridTemplateColumns: '1fr 2fr', gap: 14 }}>
                 <div>
-                  <label style={{ fontSize: 11, fontWeight: 700, color: 'var(--charcoal, #1C1A18)', display: 'block', marginBottom: 4 }}>
-                    Checklist Type *
+                  <label style={{ fontSize: 11, fontWeight: 700, color: 'var(--charcoal, #1C1A18)', display: 'block', marginBottom: 4, textTransform: 'uppercase', letterSpacing: '0.04em' }}>
+                    Gate Section *
                   </label>
                   <select
                     value={editingSet.pieceType || 'FIRST_PIECE'}
@@ -713,48 +986,47 @@ export default function PieceQuestionSetMasterPage() {
                     style={{
                       width: '100%',
                       padding: '8px 10px',
-                      borderRadius: 6,
+                      borderRadius: 8,
                       border: '1px solid var(--silk, #E8E2D9)',
                       backgroundColor: '#FFFFFF',
                       fontSize: 12,
                       fontWeight: 600,
-                      color: 'var(--charcoal, #1C1A18)'
+                      color: 'var(--charcoal, #1C1A18)',
                     }}
                   >
-                    <option value="FIRST_PIECE">1st Piece Inspection (Setup)</option>
-                    <option value="LAST_PIECE">Last Piece Inspection (End-of-Shift)</option>
-                    <option value="BOTH">Both 1st & Last Piece (Universal)</option>
+                    <option value="FIRST_PIECE">First Piece Inspection (Setup Gate)</option>
+                    <option value="LAST_PIECE">Last Piece Inspection (Closure Gate)</option>
+                    <option value="BOTH">Both Gates (Shared Template)</option>
                   </select>
                 </div>
 
                 <div>
-                  <label style={{ fontSize: 11, fontWeight: 700, color: 'var(--charcoal, #1C1A18)', display: 'block', marginBottom: 4 }}>
-                    Checklist Name *
+                  <label style={{ fontSize: 11, fontWeight: 700, color: 'var(--charcoal, #1C1A18)', display: 'block', marginBottom: 4, textTransform: 'uppercase', letterSpacing: '0.04em' }}>
+                    Checklist Title *
                   </label>
                   <input
                     type="text"
                     required
-                    placeholder="e.g. Turning 1st Piece Setup Verification"
+                    placeholder="e.g. CNC Turning — First Piece Dimensional Check"
                     value={editingSet.name || ''}
                     onChange={(e) => setEditingSet({ ...editingSet, name: e.target.value })}
                     style={{
                       width: '100%',
                       padding: '8px 10px',
-                      borderRadius: 6,
+                      borderRadius: 8,
                       border: '1px solid var(--silk, #E8E2D9)',
                       backgroundColor: '#FFFFFF',
                       fontSize: 12,
                       fontWeight: 600,
-                      color: 'var(--charcoal, #1C1A18)'
+                      color: 'var(--charcoal, #1C1A18)',
                     }}
                   />
                 </div>
               </div>
 
-              {/* Second Row: Operation + Optional Part */}
               <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 14 }}>
                 <div>
-                  <label style={{ fontSize: 11, fontWeight: 700, color: 'var(--charcoal, #1C1A18)', display: 'block', marginBottom: 4 }}>
+                  <label style={{ fontSize: 11, fontWeight: 700, color: 'var(--charcoal, #1C1A18)', display: 'block', marginBottom: 4, textTransform: 'uppercase', letterSpacing: '0.04em' }}>
                     Operation Master *
                   </label>
                   <select
@@ -764,23 +1036,25 @@ export default function PieceQuestionSetMasterPage() {
                     style={{
                       width: '100%',
                       padding: '8px 10px',
-                      borderRadius: 6,
+                      borderRadius: 8,
                       border: '1px solid var(--silk, #E8E2D9)',
                       backgroundColor: '#FFFFFF',
                       fontSize: 12,
-                      color: 'var(--charcoal, #1C1A18)'
+                      color: 'var(--charcoal, #1C1A18)',
                     }}
                   >
-                    <option value="">-- Select Operation --</option>
+                    <option value="">Select Operation</option>
                     {operations.map((op) => (
-                      <option key={op.id} value={op.id}>{op.operationName} ({op.operationCode})</option>
+                      <option key={op.id} value={op.id}>
+                        {op.operationName} ({op.operationCode})
+                      </option>
                     ))}
                   </select>
                 </div>
 
                 <div>
-                  <label style={{ fontSize: 11, fontWeight: 700, color: 'var(--charcoal, #1C1A18)', display: 'block', marginBottom: 4 }}>
-                    Specific Part / Item (Optional)
+                  <label style={{ fontSize: 11, fontWeight: 700, color: 'var(--charcoal, #1C1A18)', display: 'block', marginBottom: 4, textTransform: 'uppercase', letterSpacing: '0.04em' }}>
+                    Part / Product Scope (Optional)
                   </label>
                   <select
                     value={selectedGaugeId}
@@ -788,35 +1062,41 @@ export default function PieceQuestionSetMasterPage() {
                     style={{
                       width: '100%',
                       padding: '8px 10px',
-                      borderRadius: 6,
+                      borderRadius: 8,
                       border: '1px solid var(--silk, #E8E2D9)',
                       backgroundColor: '#FFFFFF',
                       fontSize: 12,
-                      color: 'var(--charcoal, #1C1A18)'
+                      color: 'var(--charcoal, #1C1A18)',
                     }}
                   >
                     <option value="">All Parts (Operation Global)</option>
                     {gaugeMasters.map((gm) => (
-                      <option key={gm.id} value={gm.id}>{gm.gaugeTypeName} {gm.categoryCode ? `(${gm.categoryCode})` : ''}</option>
+                      <option key={gm.id} value={gm.id}>
+                        {gm.gaugeTypeName} {gm.categoryCode ? `(${gm.categoryCode})` : ''}
+                      </option>
                     ))}
                   </select>
                 </div>
               </div>
 
-              {/* Questions Section Header */}
-              <div style={{
-                display: 'flex',
-                justifyContent: 'space-between',
-                alignItems: 'center',
-                paddingTop: 8,
-                borderTop: '1px solid var(--silk, #E8E2D9)'
-              }}>
+              {/* Parameters Header */}
+              <div
+                style={{
+                  display: 'flex',
+                  justifyContent: 'space-between',
+                  alignItems: 'center',
+                  paddingTop: 12,
+                  borderTop: '1px solid var(--silk, #E8E2D9)',
+                  flexWrap: 'wrap',
+                  gap: 10,
+                }}
+              >
                 <div>
-                  <span style={{ fontSize: 13, fontWeight: 700, color: 'var(--charcoal, #1C1A18)' }}>
-                    Checklist Questions / Parameters ({(editingSet.questions || []).length})
+                  <span style={{ fontSize: 13, fontWeight: 800, color: 'var(--charcoal, #1C1A18)' }}>
+                    Inspection Parameters ({(editingSet.questions || []).length})
                   </span>
-                  <p style={{ fontSize: 11, color: 'var(--ash, #8C857D)', margin: '1px 0 0' }}>
-                    Define tolerances, checking methods, and critical dimensions.
+                  <p style={{ fontSize: 11, color: 'var(--ash, #8C857D)', margin: '2px 0 0' }}>
+                    Specify dimensional tolerances, checking instruments, and critical flags.
                   </p>
                 </div>
 
@@ -825,120 +1105,116 @@ export default function PieceQuestionSetMasterPage() {
                     type="button"
                     onClick={handleCopyFromInProcess}
                     style={{
-                      display: 'flex',
+                      display: 'inline-flex',
                       alignItems: 'center',
-                      gap: 4,
-                      padding: '5px 10px',
+                      gap: 5,
+                      padding: '6px 12px',
                       borderRadius: 6,
                       border: '1px solid var(--silk, #E8E2D9)',
                       backgroundColor: 'var(--bone-white, #FAF8F5)',
                       color: 'var(--charcoal, #1C1A18)',
                       fontSize: 11,
                       fontWeight: 600,
-                      cursor: 'pointer'
+                      cursor: 'pointer',
                     }}
-                    title="Copy questions from in-process inspection set"
                   >
                     <Copy size={12} />
                     Copy from In-Process
                   </button>
-
                   <button
                     type="button"
                     onClick={handleAddQuestion}
                     style={{
-                      display: 'flex',
+                      display: 'inline-flex',
                       alignItems: 'center',
-                      gap: 4,
-                      padding: '5px 12px',
+                      gap: 5,
+                      padding: '6px 12px',
                       borderRadius: 6,
                       border: 'none',
                       backgroundColor: 'var(--copper-bronze, #8B6914)',
                       color: '#FFFFFF',
                       fontSize: 11,
                       fontWeight: 700,
-                      cursor: 'pointer'
+                      cursor: 'pointer',
                     }}
                   >
                     <Plus size={13} />
-                    Add Question
+                    Add Parameter
                   </button>
                 </div>
               </div>
 
-              {/* Questions List */}
+              {/* Parameters List */}
               <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
                 {(editingSet.questions || []).map((q, idx) => (
                   <div
                     key={idx}
                     style={{
                       padding: 12,
-                      borderRadius: 8,
+                      borderRadius: 10,
                       border: '1px solid var(--silk, #E8E2D9)',
                       backgroundColor: 'var(--bone-white, #FAF8F5)',
                       display: 'flex',
                       flexDirection: 'column',
-                      gap: 8
+                      gap: 8,
                     }}
                   >
                     <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                      <span style={{
-                        fontSize: 11,
-                        fontWeight: 800,
-                        fontFamily: "'JetBrains Mono', monospace",
-                        color: 'var(--copper-dark, #6F5100)'
-                      }}>
-                        Q#{idx + 1}
+                      <span
+                        style={{
+                          fontSize: 11,
+                          fontWeight: 800,
+                          fontFamily: "'JetBrains Mono', monospace",
+                          color: 'var(--copper-dark, #6F5100)',
+                        }}
+                      >
+                        PARAM #{String(idx + 1).padStart(2, '0')}
                       </span>
-
                       <button
                         type="button"
                         onClick={() => handleRemoveQuestion(idx)}
-                        style={{ background: 'none', border: 'none', cursor: 'pointer', color: '#DC2626', padding: 2 }}
-                        title="Remove Question"
+                        style={{ background: 'none', border: 'none', cursor: 'pointer', color: '#B91C1C', padding: 2 }}
+                        title="Remove Parameter"
                       >
                         <Trash2 size={13} />
                       </button>
                     </div>
 
-                    {/* Question Text + Type */}
                     <div style={{ display: 'grid', gridTemplateColumns: '2fr 1fr', gap: 10 }}>
                       <input
                         type="text"
-                        placeholder="Question or parameter description..."
+                        placeholder="Parameter description (e.g. Outer Diameter, Surface Finish)..."
                         required
                         value={q.questionText}
                         onChange={(e) => handleUpdateQuestion(idx, 'questionText', e.target.value)}
                         style={{
-                          padding: '6px 10px',
+                          padding: '7px 10px',
                           borderRadius: 6,
                           border: '1px solid var(--silk, #E8E2D9)',
                           backgroundColor: '#FFFFFF',
                           fontSize: 12,
-                          color: 'var(--charcoal, #1C1A18)'
+                          color: 'var(--charcoal, #1C1A18)',
                         }}
                       />
-
                       <select
                         value={q.questionType}
                         onChange={(e) => handleUpdateQuestion(idx, 'questionType', e.target.value)}
                         style={{
-                          padding: '6px 10px',
+                          padding: '7px 10px',
                           borderRadius: 6,
                           border: '1px solid var(--silk, #E8E2D9)',
                           backgroundColor: '#FFFFFF',
                           fontSize: 11,
                           fontWeight: 600,
-                          color: 'var(--charcoal, #1C1A18)'
+                          color: 'var(--charcoal, #1C1A18)',
                         }}
                       >
                         <option value="PASS_FAIL">Pass / Fail</option>
-                        <option value="NUMERIC">Numeric (Tolerances)</option>
+                        <option value="NUMERIC">Numeric (Min / Max Spec)</option>
                         <option value="TEXT">Text Observation</option>
                       </select>
                     </div>
 
-                    {/* If Numeric: Min, Max, Unit */}
                     {q.questionType === 'NUMERIC' && (
                       <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr', gap: 8 }}>
                         <input
@@ -948,12 +1224,12 @@ export default function PieceQuestionSetMasterPage() {
                           value={q.minValue != null ? q.minValue : ''}
                           onChange={(e) => handleUpdateQuestion(idx, 'minValue', e.target.value ? parseFloat(e.target.value) : undefined)}
                           style={{
-                            padding: '5px 8px',
+                            padding: '6px 8px',
                             borderRadius: 6,
                             border: '1px solid var(--silk, #E8E2D9)',
                             backgroundColor: '#FFFFFF',
                             fontSize: 11,
-                            fontFamily: "'JetBrains Mono', monospace"
+                            fontFamily: "'JetBrains Mono', monospace",
                           }}
                         />
                         <input
@@ -963,93 +1239,80 @@ export default function PieceQuestionSetMasterPage() {
                           value={q.maxValue != null ? q.maxValue : ''}
                           onChange={(e) => handleUpdateQuestion(idx, 'maxValue', e.target.value ? parseFloat(e.target.value) : undefined)}
                           style={{
-                            padding: '5px 8px',
+                            padding: '6px 8px',
                             borderRadius: 6,
                             border: '1px solid var(--silk, #E8E2D9)',
                             backgroundColor: '#FFFFFF',
                             fontSize: 11,
-                            fontFamily: "'JetBrains Mono', monospace"
+                            fontFamily: "'JetBrains Mono', monospace",
                           }}
                         />
                         <input
                           type="text"
-                          placeholder="Unit (e.g. mm, Ra, deg)"
+                          placeholder="Unit (mm, Ra, deg)"
                           value={q.unit || ''}
                           onChange={(e) => handleUpdateQuestion(idx, 'unit', e.target.value)}
                           style={{
-                            padding: '5px 8px',
+                            padding: '6px 8px',
                             borderRadius: 6,
                             border: '1px solid var(--silk, #E8E2D9)',
                             backgroundColor: '#FFFFFF',
-                            fontSize: 11
+                            fontSize: 11,
                           }}
                         />
                       </div>
                     )}
 
-                    {/* Method + Critical Toggle */}
                     <div style={{ display: 'grid', gridTemplateColumns: '2fr 1fr', gap: 10, alignItems: 'center' }}>
                       <input
                         type="text"
-                        placeholder="Checking Method (e.g. Vernier, Micrometer, Dial Indicator)..."
+                        placeholder="Checking Method (e.g. Micrometer, Vernier, Bore Gauge)..."
                         value={q.checkingMethod || ''}
                         onChange={(e) => handleUpdateQuestion(idx, 'checkingMethod', e.target.value)}
                         style={{
-                          padding: '5px 8px',
+                          padding: '6px 8px',
                           borderRadius: 6,
                           border: '1px solid var(--silk, #E8E2D9)',
                           backgroundColor: '#FFFFFF',
-                          fontSize: 11
+                          fontSize: 11,
                         }}
                       />
-
                       <label style={{ display: 'flex', alignItems: 'center', gap: 6, cursor: 'pointer', fontSize: 11, fontWeight: 600, color: 'var(--charcoal, #1C1A18)' }}>
                         <input
                           type="checkbox"
                           checked={Boolean(q.isCritical)}
                           onChange={(e) => handleUpdateQuestion(idx, 'isCritical', e.target.checked)}
-                          style={{ accentColor: '#DC2626' }}
+                          style={{ accentColor: '#B91C1C' }}
                         />
                         <span>Critical Parameter</span>
                       </label>
                     </div>
                   </div>
                 ))}
-
-                {(editingSet.questions || []).length === 0 && (
-                  <div style={{
-                    padding: 24,
-                    textAlign: 'center',
-                    color: 'var(--ash, #8C857D)',
-                    fontSize: 12,
-                    border: '1px dashed var(--silk, #E8E2D9)',
-                    borderRadius: 8
-                  }}>
-                    No questions added yet. Click "Add Question" or "Copy from In-Process" above.
-                  </div>
-                )}
               </div>
 
               {/* Modal Footer */}
-              <div style={{
-                display: 'flex',
-                justifyContent: 'flex-end',
-                gap: 10,
-                paddingTop: 12,
-                borderTop: '1px solid var(--silk, #E8E2D9)'
-              }}>
+              <div
+                style={{
+                  display: 'flex',
+                  justifyContent: 'flex-end',
+                  gap: 10,
+                  paddingTop: 14,
+                  borderTop: '1px solid var(--silk, #E8E2D9)',
+                }}
+              >
                 <button
                   type="button"
                   onClick={() => setIsModalOpen(false)}
                   style={{
                     padding: '8px 16px',
-                    borderRadius: 6,
+                    borderRadius: 8,
                     border: '1px solid var(--silk, #E8E2D9)',
                     backgroundColor: '#FFFFFF',
                     color: 'var(--charcoal, #1C1A18)',
                     fontSize: 12,
                     fontWeight: 600,
-                    cursor: 'pointer'
+                    cursor: 'pointer',
                   }}
                 >
                   Cancel
@@ -1059,14 +1322,13 @@ export default function PieceQuestionSetMasterPage() {
                   disabled={saving}
                   style={{
                     padding: '8px 20px',
-                    borderRadius: 6,
+                    borderRadius: 8,
                     border: 'none',
                     backgroundColor: 'var(--copper-bronze, #8B6914)',
                     color: '#FFFFFF',
                     fontSize: 12,
                     fontWeight: 700,
                     cursor: saving ? 'not-allowed' : 'pointer',
-                    boxShadow: '0 2px 4px rgba(139,105,20,0.2)'
                   }}
                 >
                   {saving ? 'Saving...' : 'Save Checklist'}

@@ -318,7 +318,7 @@ public class PqcInspectionService {
                 .inspector(inspector)
                 .shift(shift)
                 .machine(machine)
-                .plannedQty(operation.getGauge().getBatchQuantity()) 
+                .plannedQty(operation.getAllocatedQuantity() != null ? operation.getAllocatedQuantity() : operation.getGauge().getBatchQuantity())
                 .actualQty(request.getActualQty())
                 .passedQty(request.getPassedQty())
                 .rejectedQty(request.getRejectedQty())
@@ -454,7 +454,9 @@ public class PqcInspectionService {
 
         int totalPassed = inspectionLogRepository.sumPassedQtyByOperationId(operationId);
         int totalActual = inspectionLogRepository.sumActualQtyByOperationId(operationId);
-        int plannedQty = operation.getGauge().getBatchQuantity() != null ? operation.getGauge().getBatchQuantity() : 0;
+        int plannedQty = operation.getAllocatedQuantity() != null
+                ? operation.getAllocatedQuantity()
+                : (operation.getGauge().getBatchQuantity() != null ? operation.getGauge().getBatchQuantity() : 0);
 
         // 1. Fetch Report Configuration for Interval & Shift Duration
         double intervalHours = 1.0;

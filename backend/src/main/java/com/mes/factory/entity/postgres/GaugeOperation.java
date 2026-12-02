@@ -62,6 +62,9 @@ public class GaugeOperation {
     @Column(name = "cycle_time_mins")
     private java.math.BigDecimal cycleTimeMins;
 
+    @Column(name = "allocated_quantity")
+    private Integer allocatedQuantity;
+
     @Column(name = "operation_name", nullable = false)
     private String operationName;
 
@@ -130,16 +133,30 @@ public class GaugeOperation {
             && org.hibernate.Hibernate.isInitialized(gauge.getPoLineItem()) && gauge.getPoLineItem() != null 
             && org.hibernate.Hibernate.isInitialized(gauge.getPoLineItem().getOperations()) && gauge.getPoLineItem().getOperations() != null 
             && operationMaster != null) {
+            PoLineItemOperation matched = null;
+            UUID myMachineId = (org.hibernate.Hibernate.isInitialized(machineMaster) && machineMaster != null)
+                    ? machineMaster.getId() : null;
             for (PoLineItemOperation poOp : gauge.getPoLineItem().getOperations()) {
                 if (poOp.getOperationMaster() != null && poOp.getOperationMaster().getId().equals(operationMaster.getId())) {
-                    Map<String, Object> info = new java.util.HashMap<>();
-                    info.put("setupStatus", poOp.getSetupStatus() != null ? poOp.getSetupStatus() : "PENDING");
-                    info.put("setupTimeMins", poOp.getSetupTimeMins());
-                    info.put("setupCompletedAt", poOp.getSetupCompletedAt());
-                    info.put("setupCompletedBy", poOp.getSetupCompletedBy());
-                    info.put("poLineItemOperationId", poOp.getId());
-                    return info;
+                    UUID poMachineId = (org.hibernate.Hibernate.isInitialized(poOp.getMachineMaster()) && poOp.getMachineMaster() != null)
+                            ? poOp.getMachineMaster().getId() : null;
+                    if (myMachineId != null && myMachineId.equals(poMachineId)) {
+                        matched = poOp;
+                        break;
+                    }
+                    if (matched == null) {
+                        matched = poOp;
+                    }
                 }
+            }
+            if (matched != null) {
+                Map<String, Object> info = new java.util.HashMap<>();
+                info.put("setupStatus", matched.getSetupStatus() != null ? matched.getSetupStatus() : "PENDING");
+                info.put("setupTimeMins", matched.getSetupTimeMins());
+                info.put("setupCompletedAt", matched.getSetupCompletedAt());
+                info.put("setupCompletedBy", matched.getSetupCompletedBy());
+                info.put("poLineItemOperationId", matched.getId());
+                return info;
             }
         }
         return null;

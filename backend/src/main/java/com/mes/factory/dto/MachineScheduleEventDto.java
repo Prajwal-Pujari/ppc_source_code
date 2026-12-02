@@ -22,4 +22,5 @@ public class MachineScheduleEventDto {
     private LocalDate endDate;
     private boolean isCompleted;
     private String poStatus;
+    private Integer allocatedQuantity;
 }

@@ -43,7 +43,12 @@ export default function FirstLastPieceReportPage() {
 
   // Sub-report & View Mode
   const [subReportFilter, setSubReportFilter] = useState<'ALL' | 'FIRST_PIECE' | 'LAST_PIECE'>('ALL');
+  const [selectedMachineFilter, setSelectedMachineFilter] = useState<string>('ALL');
   const [viewMode, setViewMode] = useState<'REPORT' | 'TABLE'>('REPORT');
+
+  useEffect(() => {
+    setSelectedMachineFilter('ALL');
+  }, [selectedGaugeId]);
 
   // Historical Table Filters
   const [statusFilter, setStatusFilter] = useState<'ALL' | 'PASSED' | 'FAILED'>('ALL');
@@ -114,6 +119,22 @@ export default function FirstLastPieceReportPage() {
     const fromLogs = allLogs.find((l: any) => l.gauge?.id === selectedGaugeId)?.gauge;
     return fromLogs || null;
   }, [selectedGaugeId, gauges, allLogs]);
+
+  const gaugeMachines = useMemo(() => {
+    if (!selectedGaugeId) return [];
+    const map = new Map<string, { key: string; name: string }>();
+    allLogs
+      .filter((l: any) => l.gauge?.id === selectedGaugeId)
+      .forEach((l: any) => {
+        const mId = l.machine?.id || l.gaugeOperation?.machineMaster?.id;
+        const mName = l.machine?.machineName || l.machine?.name || l.gaugeOperation?.machineMaster?.machineName;
+        if (mId || mName) {
+          const key = mId || mName;
+          if (!map.has(key)) map.set(key, { key, name: mName || 'Machine' });
+        }
+      });
+    return Array.from(map.values());
+  }, [allLogs, selectedGaugeId]);
 
   const selectedPo = useMemo(() => {
     if (selectedGauge?.purchaseOrder) return selectedGauge.purchaseOrder;
@@ -715,12 +736,69 @@ export default function FirstLastPieceReportPage() {
                   </div>
                 </div>
 
+                {/* Per-Machine Report Selector (for multi-machine split POs) */}
+                {gaugeMachines.length > 1 && (
+                  <div
+                    className="hide-on-print"
+                    style={{
+                      display: 'flex',
+                      alignItems: 'center',
+                      gap: 8,
+                      flexWrap: 'wrap',
+                      backgroundColor: '#FFFFFF',
+                      border: '1px solid var(--silk, #E8E2D9)',
+                      borderRadius: 8,
+                      padding: '10px 16px',
+                    }}
+                  >
+                    <span style={{ fontSize: 11, fontWeight: 700, color: 'var(--slate)', textTransform: 'uppercase', letterSpacing: '0.04em' }}>
+                      Machine Report:
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => setSelectedMachineFilter('ALL')}
+                      style={{
+                        padding: '5px 12px',
+                        borderRadius: 16,
+                        fontSize: 11,
+                        fontWeight: 700,
+                        cursor: 'pointer',
+                        border: '1px solid #1d4ed8',
+                        backgroundColor: selectedMachineFilter === 'ALL' ? '#1d4ed8' : '#FFFFFF',
+                        color: selectedMachineFilter === 'ALL' ? '#FFFFFF' : '#1d4ed8',
+                      }}
+                    >
+                      All Machines ({gaugeMachines.length})
+                    </button>
+                    {gaugeMachines.map((m) => (
+                      <button
+                        key={m.key}
+                        type="button"
+                        onClick={() => setSelectedMachineFilter(m.key)}
+                        style={{
+                          padding: '5px 12px',
+                          borderRadius: 16,
+                          fontSize: 11,
+                          fontWeight: 700,
+                          cursor: 'pointer',
+                          border: '1px solid #1d4ed8',
+                          backgroundColor: selectedMachineFilter === m.key ? '#1d4ed8' : '#FFFFFF',
+                          color: selectedMachineFilter === m.key ? '#FFFFFF' : '#1d4ed8',
+                        }}
+                      >
+                        {m.name}
+                      </button>
+                    ))}
+                  </div>
+                )}
+
                 {/* The Report Document inside ref for PDF capture */}
                 <div ref={reportRef} style={{ boxShadow: '0 4px 16px rgba(0,0,0,0.06)', borderRadius: 8, overflow: 'hidden' }}>
                   <FirstLastPieceReportView
                     gaugeId={selectedGaugeId}
                     gaugeData={selectedGauge}
                     subReportFilter={subReportFilter}
+                    machineFilter={selectedMachineFilter}
                   />
                 </div>
               </div>

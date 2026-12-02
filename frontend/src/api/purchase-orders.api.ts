@@ -50,3 +50,15 @@ export const updateLineItemOperation = async (poId: string, lineItemId: string, 
   const res = await api.put<ApiResponse<any>>(`/purchase-orders/${poId}/line-items/${lineItemId}/operations/${opId}`, data);
   return res.data;
 };
+
+export const splitLineItemOperation = async (poId: string, lineItemId: string, opId: string, machineMasterId?: string | null) => {
+  const res = await api.post<ApiResponse<any>>(`/purchase-orders/${poId}/line-items/${lineItemId}/operations/${opId}/split`, {
+    machineMasterId: machineMasterId || null,
+  });
+  return res.data;
+};
+
+export const deleteLineItemOperation = async (poId: string, lineItemId: string, opId: string) => {
+  const res = await api.delete<ApiResponse<any>>(`/purchase-orders/${poId}/line-items/${lineItemId}/operations/${opId}`);
+  return res.data;
+};
