@@ -1,4 +1,3 @@
-version: '3.8'
 name: pqc-suite
 
 services:
@@ -44,8 +43,9 @@ services:
 
   # ─── File Storage (MinIO Engine) ───
   pqc-storage:
-    image: minio/minio:latest
+    image: cgr.dev/chainguard/minio:latest
     container_name: pqc-storage-engine
+    user: "0:0"
     command: server /data --address ":9110" --console-address ":9111"
     environment:
       MINIO_ROOT_USER: ppc_storage_admin
