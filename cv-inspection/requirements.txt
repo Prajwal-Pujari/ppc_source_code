@@ -1,11 +1,12 @@
-opencv-python==4.10.0.84
-numpy
-pylibdmtx
-requests
-torch
-torchvision
-Pillow
-fastapi
-uvicorn
-python-multipart
-
+fastapi>=0.104.0
+uvicorn[standard]>=0.24.0
+python-multipart>=0.0.6
+opencv-python>=4.8.0
+numpy>=1.24.0
+Pillow>=10.0.0
+requests>=2.31.0
+pydantic>=2.5.0
+onnx>=1.16.0
+onnxruntime>=1.18.0
+# Note: On TARS (Ubuntu 24.04 + RTX 5060 Ti Blackwell sm_120), install PyTorch CUDA 12.8:
+#   pip install torch torchvision --index-url https://download.pytorch.org/whl/cu128

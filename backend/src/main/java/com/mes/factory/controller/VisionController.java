@@ -1,107 +1,197 @@
 package com.mes.factory.controller;
 
-import com.mes.factory.dto.VisionCheckpointDto;
 import com.mes.factory.dto.VisionResultDto;
-import com.mes.factory.entity.postgres.VisionInspectionCheckpoint;
 import com.mes.factory.entity.postgres.VisionInspectionResult;
-import com.mes.factory.repository.postgres.VisionInspectionCheckpointRepository;
-import com.mes.factory.repository.postgres.VisionInspectionResultRepository;
+import com.mes.factory.entity.postgres.VisionNcEscalation;
+import com.mes.factory.entity.postgres.VisionNfcShiftSession;
+import com.mes.factory.service.VisionService;
+import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.*;
 
-import java.time.OffsetDateTime;
+import java.util.Collections;
 import java.util.List;
-import java.util.stream.Collectors;
+import java.util.Map;
+import java.util.Optional;
+import java.util.UUID;
 
 @RestController
 @RequestMapping("/api/v1/vision")
 public class VisionController {
 
-    private final VisionInspectionResultRepository resultRepository;
-    private final VisionInspectionCheckpointRepository checkpointRepository;
+    private final VisionService visionService;
+    private static Process scannerProcess;
 
-    public VisionController(VisionInspectionResultRepository resultRepository, VisionInspectionCheckpointRepository checkpointRepository) {
-        this.resultRepository = resultRepository;
-        this.checkpointRepository = checkpointRepository;
+    public VisionController(VisionService visionService) {
+        this.visionService = visionService;
+    }
+
+    // -------------------------------------------------------------------------
+    // Summary & Inspection Results
+    // -------------------------------------------------------------------------
+    @GetMapping("/summary")
+    public ResponseEntity<Map<String, Object>> getSummary(
+            @RequestParam(required = false, defaultValue = "STATION-1") String station
+    ) {
+        return ResponseEntity.ok(visionService.getSummary(station));
     }
 
     @PostMapping("/results")
     public ResponseEntity<?> submitVisionResult(@RequestBody VisionResultDto dto) {
-        OffsetDateTime parsedInspectedAt = OffsetDateTime.now();
-        if (dto.getInspectedAt() != null && !dto.getInspectedAt().isBlank()) {
-            try {
-                parsedInspectedAt = OffsetDateTime.parse(dto.getInspectedAt());
-            } catch (Exception e) {
-                try {
-                    parsedInspectedAt = OffsetDateTime.parse(dto.getInspectedAt() + "Z");
-                } catch (Exception ignored) {
-                    parsedInspectedAt = OffsetDateTime.now();
-                }
-            }
+        try {
+            Map<String, Object> res = visionService.submitInspectionResult(dto);
+            return ResponseEntity.ok(res);
+        } catch (IllegalStateException ex) {
+            return ResponseEntity.status(HttpStatus.LOCKED)
+                    .body(Collections.singletonMap("error", ex.getMessage()));
+        } catch (IllegalArgumentException ex) {
+            return ResponseEntity.badRequest()
+                    .body(Collections.singletonMap("error", ex.getMessage()));
         }
-
-        VisionInspectionResult result = VisionInspectionResult.builder()
-                .partId(dto.getPartId())
-                .dataMatrix(dto.getDataMatrix())
-                .overallResult(dto.getOverallResult())
-                .inspectionMethod(dto.getInspectionMethod())
-                .inspectedAt(parsedInspectedAt)
-                .defectsFound(dto.getDefectsFound() != null ? dto.getDefectsFound() : 0)
-                .build();
-
-        VisionInspectionResult savedResult = resultRepository.save(result);
-
-        if (dto.getCheckpoints() != null && !dto.getCheckpoints().isEmpty()) {
-            List<VisionInspectionCheckpoint> checkpoints = dto.getCheckpoints().stream().map(cp ->
-                    VisionInspectionCheckpoint.builder()
-                            .result(savedResult)
-                            .checkpointId(cp.getId())
-                            .checkpointName(cp.getName())
-                            .balloon(cp.getBalloon())
-                            .expectedClass(cp.getExpectedClass())
-                            .aiClass(cp.getAiClass())
-                            .aiConfidence(cp.getAiConfidence())
-                            .resultStatus(cp.getResult())
-                            .defectType(cp.getDefectType())
-                            .build()
-            ).collect(Collectors.toList());
-
-            checkpointRepository.saveAll(checkpoints);
-        }
-
-        return ResponseEntity.ok().body("Vision result saved successfully for part: " + dto.getPartId());
     }
 
     @GetMapping("/results")
-    public ResponseEntity<List<VisionInspectionResult>> getAllResults() {
-        // Fetch all results, ordered by creation time descending
-        List<VisionInspectionResult> results = resultRepository.findAll()
-                .stream()
-                .sorted((a, b) -> b.getCreatedAt().compareTo(a.getCreatedAt()))
-                .collect(Collectors.toList());
-        return ResponseEntity.ok(results);
+    public ResponseEntity<List<VisionInspectionResult>> getAllResults(
+            @RequestParam(required = false) Boolean repeatNcOnly,
+            @RequestParam(required = false) String search
+    ) {
+        return ResponseEntity.ok(visionService.listResults(repeatNcOnly, search));
     }
 
-    private static Process scannerProcess;
+    @GetMapping("/parts/{dataMatrix}/history")
+    public ResponseEntity<Map<String, Object>> getPartHistory(@PathVariable String dataMatrix) {
+        return ResponseEntity.ok(visionService.getPartHistory(dataMatrix));
+    }
 
+    // -------------------------------------------------------------------------
+    // Hard NC Line-Stop Escalations & Higher-Authority Clearance
+    // -------------------------------------------------------------------------
+    @GetMapping("/nc/active-lock")
+    public ResponseEntity<?> getActiveLock(
+            @RequestParam(required = false, defaultValue = "STATION-1") String station
+    ) {
+        Optional<VisionNcEscalation> lock = visionService.getActiveLock(station);
+        return ResponseEntity.ok(Collections.singletonMap("activeLock", lock.orElse(null)));
+    }
+
+    @GetMapping("/ncs")
+    public ResponseEntity<List<VisionNcEscalation>> listNcEscalations(
+            @RequestParam(required = false, defaultValue = "ALL") String status,
+            @RequestParam(required = false) Boolean repeatOnly,
+            @RequestParam(required = false) String search
+    ) {
+        return ResponseEntity.ok(visionService.listEscalations(status, repeatOnly, search));
+    }
+
+    @PostMapping("/nc/{id}/clear")
+    public ResponseEntity<?> clearNcEscalation(
+            @PathVariable UUID id,
+            @RequestBody Map<String, String> body
+    ) {
+        try {
+            VisionNcEscalation cleared = visionService.clearNcEscalation(
+                    id,
+                    body.get("nfcUid"),
+                    body.get("authorityPin"),
+                    body.get("disposition"),
+                    body.get("remarks")
+            );
+            return ResponseEntity.ok(cleared);
+        } catch (SecurityException ex) {
+            return ResponseEntity.status(HttpStatus.FORBIDDEN)
+                    .body(Collections.singletonMap("error", ex.getMessage()));
+        } catch (IllegalArgumentException ex) {
+            return ResponseEntity.badRequest()
+                    .body(Collections.singletonMap("error", ex.getMessage()));
+        }
+    }
+
+    // -------------------------------------------------------------------------
+    // NFC Worker Tap-In & User Badge Enrollment
+    // -------------------------------------------------------------------------
+    @PostMapping("/nfc/tap")
+    public ResponseEntity<?> tapInWorker(@RequestBody Map<String, String> body) {
+        try {
+            VisionNfcShiftSession session = visionService.tapInWorker(
+                    body.get("nfcUid"),
+                    body.get("shiftName"),
+                    body.get("stationName")
+            );
+            return ResponseEntity.ok(session);
+        } catch (IllegalArgumentException | IllegalStateException ex) {
+            return ResponseEntity.badRequest()
+                    .body(Collections.singletonMap("error", ex.getMessage()));
+        }
+    }
+
+    @GetMapping("/nfc/active")
+    public ResponseEntity<?> getActiveShiftSession(
+            @RequestParam(required = false, defaultValue = "STATION-1") String station
+    ) {
+        Optional<VisionNfcShiftSession> active = visionService.getActiveShiftSession(station);
+        return ResponseEntity.ok(Map.of(
+                "activeSession", active.isPresent() ? active.get() : Collections.emptyMap(),
+                "hasActiveSession", active.isPresent(),
+                "currentShift", visionService.detectCurrentShift()
+        ));
+    }
+
+    @PostMapping("/nfc/sign-out")
+    public ResponseEntity<?> signOutShift(@RequestBody(required = false) Map<String, String> body) {
+        String station = body != null ? body.get("stationName") : "STATION-1";
+        visionService.signOutStation(station);
+        return ResponseEntity.ok(Collections.singletonMap("signedOut", true));
+    }
+
+    @GetMapping("/nfc/sessions")
+    public ResponseEntity<List<VisionNfcShiftSession>> listShiftSessions() {
+        return ResponseEntity.ok(visionService.listShiftSessions());
+    }
+
+    @GetMapping("/nfc/users")
+    public ResponseEntity<List<Map<String, Object>>> listUsersWithNfc() {
+        return ResponseEntity.ok(visionService.listUsersWithNfc());
+    }
+
+    @PutMapping("/nfc/users/{userId}")
+    public ResponseEntity<?> updateUserNfc(
+            @PathVariable UUID userId,
+            @RequestBody Map<String, String> body
+    ) {
+        try {
+            Map<String, Object> updated = visionService.updateUserNfc(
+                    userId,
+                    body.get("nfcUid"),
+                    body.get("authorityPin")
+            );
+            return ResponseEntity.ok(updated);
+        } catch (IllegalStateException | IllegalArgumentException ex) {
+            return ResponseEntity.badRequest()
+                    .body(Collections.singletonMap("error", ex.getMessage()));
+        }
+    }
+
+    // -------------------------------------------------------------------------
+    // Legacy External Scanner Process Controls (Preserved)
+    // -------------------------------------------------------------------------
     @PostMapping("/start-scanner")
     public ResponseEntity<?> startScanner() {
         if (scannerProcess != null && scannerProcess.isAlive()) {
-            return ResponseEntity.badRequest().body("Scanner is already running.");
+            return ResponseEntity.badRequest().body(Collections.singletonMap("error", "Scanner is already running."));
         }
         try {
             java.io.File dir = new java.io.File(System.getProperty("user.dir")).getParentFile();
             java.io.File cvDir = new java.io.File(dir, "cv-inspection");
-            
-            ProcessBuilder pb = new ProcessBuilder("python", "local_scanner.py");
+
+            ProcessBuilder pb = new ProcessBuilder("python", "vision_engine.py");
             pb.directory(cvDir);
             pb.redirectErrorStream(true);
-            
+
             scannerProcess = pb.start();
-            return ResponseEntity.ok().body(java.util.Collections.singletonMap("message", "Scanner started successfully."));
+            return ResponseEntity.ok(Collections.singletonMap("message", "Optical Vision Engine started."));
         } catch (Exception e) {
-            e.printStackTrace();
-            return ResponseEntity.internalServerError().body(java.util.Collections.singletonMap("error", "Failed to start scanner: " + e.getMessage()));
+            return ResponseEntity.internalServerError()
+                    .body(Collections.singletonMap("error", "Failed to start engine: " + e.getMessage()));
         }
     }
 
@@ -109,14 +199,14 @@ public class VisionController {
     public ResponseEntity<?> stopScanner() {
         if (scannerProcess != null && scannerProcess.isAlive()) {
             scannerProcess.destroy();
-            return ResponseEntity.ok().body(java.util.Collections.singletonMap("message", "Scanner stopped."));
+            return ResponseEntity.ok(Collections.singletonMap("message", "Optical Vision Engine stopped."));
         }
-        return ResponseEntity.ok().body(java.util.Collections.singletonMap("message", "Scanner is not running."));
+        return ResponseEntity.ok(Collections.singletonMap("message", "Optical Vision Engine is not running."));
     }
 
     @GetMapping("/scanner-status")
     public ResponseEntity<?> getScannerStatus() {
         boolean isRunning = scannerProcess != null && scannerProcess.isAlive();
-        return ResponseEntity.ok().body(java.util.Collections.singletonMap("running", isRunning));
+        return ResponseEntity.ok(Collections.singletonMap("running", isRunning));
     }
 }

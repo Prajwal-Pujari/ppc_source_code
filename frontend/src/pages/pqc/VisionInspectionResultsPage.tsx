@@ -1,173 +1,901 @@
-import React, { useState, useEffect } from 'react';
-import { Camera, CheckCircle2, AlertCircle, ChevronDown, ChevronUp } from 'lucide-react';
-import api from '@/lib/axios';
+import React, { useState, useEffect, useCallback } from 'react';
+import { Link } from 'react-router-dom';
+import {
+  Target,
+  CheckCircle2,
+  AlertTriangle,
+  Lock,
+  Unlock,
+  ChevronDown,
+  ChevronUp,
+  Download,
+  Search,
+  Nfc,
+  Repeat,
+  ScanBarcode,
+  Save,
+  X,
+} from 'lucide-react';
+import { useUiStore } from '@/store/uiStore';
+import { useAuthStore } from '@/store/authStore';
+import {
+  getVisionSummary,
+  getVisionResults,
+  getVisionNcs,
+  clearVisionNc,
+  getNfcUsers,
+  updateUserNfcBadge,
+  getNfcShiftSessions,
+} from '@/api/vision.api';
+import type {
+  VisionSummaryResponse,
+  VisionInspectionRecord,
+  VisionNcEscalation,
+  VisionNfcUser,
+  VisionNfcShiftSession,
+} from '@/api/vision.api';
 
-interface VisionCheckpoint {
-  id: string;
-  name: string;
-  balloon: string;
-  expectedClass: string;
-  aiClass: string;
-  aiConfidence: number;
-  result: 'PASS' | 'FAIL';
-  defectType: string | null;
+type ResultsTab = 'inspections' | 'ncs' | 'repeat' | 'nfc';
+
+function formatIst(ts?: string | null) {
+  if (!ts) return '—';
+  return new Date(ts).toLocaleString('en-IN', {
+    timeZone: 'Asia/Kolkata',
+    day: '2-digit',
+    month: 'short',
+    year: 'numeric',
+    hour: '2-digit',
+    minute: '2-digit',
+    second: '2-digit',
+  });
 }
 
-interface VisionResult {
-  id: string;
-  partId: string;
-  dataMatrix: string;
-  overallResult: 'PASS' | 'FAIL';
-  inspectionMethod: string;
-  inspectedAt: string;
-  defectsFound: number;
-  checkpoints: VisionCheckpoint[];
+function downloadCsv(filename: string, headers: string[], rows: (string | number | null | undefined)[][]) {
+  const escapeCell = (v: unknown) => {
+    const s = String(v ?? '');
+    return s.includes(',') || s.includes('"') || s.includes('\n') ? `"${s.replace(/"/g, '""')}"` : s;
+  };
+  const csv = [headers.map(escapeCell).join(','), ...rows.map((r) => r.map(escapeCell).join(','))].join('\n');
+  const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = filename;
+  a.click();
+  URL.revokeObjectURL(url);
 }
 
 export default function VisionInspectionResultsPage() {
-  const [results, setResults] = useState<VisionResult[]>([]);
+  const setPageTitle = useUiStore((s: any) => s.setPageTitle);
+  const currentUser = useAuthStore((s) => s.user);
+
+  const [tab, setTab] = useState<ResultsTab>('inspections');
+  const [search, setSearch] = useState('');
+  const [ncFilter, setNcFilter] = useState<'ALL' | 'LOCKED' | 'CLEARED'>('ALL');
+
+  const [summary, setSummary] = useState<VisionSummaryResponse | null>(null);
+  const [results, setResults] = useState<VisionInspectionRecord[]>([]);
+  const [repeatResults, setRepeatResults] = useState<VisionInspectionRecord[]>([]);
+  const [ncs, setNcs] = useState<VisionNcEscalation[]>([]);
+  const [nfcUsers, setNfcUsers] = useState<VisionNfcUser[]>([]);
+  const [shiftSessions, setShiftSessions] = useState<VisionNfcShiftSession[]>([]);
   const [loading, setLoading] = useState(true);
+
   const [expandedRow, setExpandedRow] = useState<string | null>(null);
 
-  const fetchResults = async () => {
+  // Clearance modal state
+  const [clearingTarget, setClearingTarget] = useState<VisionNcEscalation | null>(null);
+  const [clearNfcUid, setClearNfcUid] = useState('');
+  const [clearPin, setClearPin] = useState('');
+  const [clearDisposition, setClearDisposition] = useState('QUARANTINED');
+  const [clearRemarks, setClearRemarks] = useState('');
+  const [clearError, setClearError] = useState<string | null>(null);
+  const [submittingClear, setSubmittingClear] = useState(false);
+
+  // NFC user editing state
+  const [nfcDrafts, setNfcDrafts] = useState<Record<string, { nfcUid: string; authorityPin: string }>>({});
+  const [nfcSaveMsg, setNfcSaveMsg] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
+  const [savingUserId, setSavingUserId] = useState<string | null>(null);
+
+  useEffect(() => {
+    setPageTitle('Vision Results & NC Audit');
+  }, [setPageTitle]);
+
+  const fetchAll = useCallback(async () => {
     try {
-      const response = await api.get('/vision/results');
-      setResults(response.data);
-    } catch (error) {
-      console.error('Failed to fetch vision results', error);
+      const [sumRes, resList, repList, ncList, usersList, sessList] = await Promise.all([
+        getVisionSummary(),
+        getVisionResults({ search: search || undefined }),
+        getVisionResults({ repeatNcOnly: true, search: search || undefined }),
+        getVisionNcs({ status: ncFilter, search: search || undefined }),
+        getNfcUsers(),
+        getNfcShiftSessions(),
+      ]);
+      setSummary(sumRes);
+      setResults(resList);
+      setRepeatResults(repList);
+      setNcs(ncList);
+      setNfcUsers(usersList);
+      setShiftSessions(sessList);
+      setNfcDrafts((prev) => {
+        const next = { ...prev };
+        for (const u of usersList) {
+          if (!next[u.id]) {
+            next[u.id] = { nfcUid: u.nfcUid || '', authorityPin: '' };
+          }
+        }
+        return next;
+      });
+    } catch (err) {
+      console.error('Failed to fetch vision audit data', err);
     } finally {
       setLoading(false);
     }
-  };
+  }, [search, ncFilter]);
 
   useEffect(() => {
-    fetchResults();
-    // Auto refresh every 5 seconds for live dashboard feel
-    const interval = setInterval(fetchResults, 5000);
-    return () => clearInterval(interval);
-  }, []);
+    fetchAll();
+    const t = setInterval(fetchAll, 8000);
+    return () => clearInterval(t);
+  }, [fetchAll]);
 
-  const toggleRow = (id: string) => {
-    if (expandedRow === id) setExpandedRow(null);
-    else setExpandedRow(id);
+  const handleClearNcSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!clearingTarget) return;
+    setSubmittingClear(true);
+    setClearError(null);
+    try {
+      await clearVisionNc(clearingTarget.id, {
+        nfcUid: clearNfcUid.trim() || undefined,
+        authorityPin: clearPin.trim() || undefined,
+        disposition: clearDisposition,
+        remarks: clearRemarks.trim(),
+      });
+      setClearingTarget(null);
+      setClearNfcUid('');
+      setClearPin('');
+      setClearRemarks('');
+      await fetchAll();
+    } catch (err: any) {
+      setClearError(err?.response?.data?.error || 'Authorization rejected.');
+    } finally {
+      setSubmittingClear(false);
+    }
   };
 
-  if (loading && results.length === 0) {
-    return (
-      <div style={{ padding: 32, maxWidth: 1200, margin: '0 auto', textAlign: 'center' }}>
-        <p>Loading inspection results...</p>
-      </div>
+  const handleSaveUserNfc = async (userId: string) => {
+    const draft = nfcDrafts[userId];
+    if (!draft) return;
+    setSavingUserId(userId);
+    setNfcSaveMsg(null);
+    try {
+      await updateUserNfcBadge(userId, {
+        nfcUid: draft.nfcUid,
+        ...(draft.authorityPin.trim() ? { authorityPin: draft.authorityPin.trim() } : {}),
+      });
+      setNfcDrafts((prev) => ({
+        ...prev,
+        [userId]: { ...prev[userId], authorityPin: '' },
+      }));
+      setNfcSaveMsg({ type: 'ok', text: 'Updated NFC badge / authority PIN in PostgreSQL.' });
+      await fetchAll();
+    } catch (err: any) {
+      setNfcSaveMsg({ type: 'err', text: err?.response?.data?.error || 'Could not update NFC assignment.' });
+    } finally {
+      setSavingUserId(null);
+    }
+  };
+
+  const exportInspectionsCsv = (rowsToExport: VisionInspectionRecord[], filename: string) => {
+    downloadCsv(
+      filename,
+      ['Timestamp (IST)', 'Part ID', 'Data Matrix', 'Scan Attempt', 'Repeat NC', 'Prior NC Code', 'Operator', 'Shift', 'Result', 'Defects', 'Part Similarity'],
+      rowsToExport.map((r) => [
+        formatIst(r.inspectedAt),
+        r.partId,
+        r.dataMatrix,
+        r.scanAttempt,
+        r.isRepeatNc ? 'YES' : 'NO',
+        r.priorNcCode || '',
+        r.operatorName || '',
+        r.shiftName || '',
+        r.overallResult,
+        r.defectsFound,
+        r.partSimilarity != null ? `${Math.round(r.partSimilarity * 100)}%` : '',
+      ])
     );
-  }
+  };
+
+  const exportNcsCsv = () => {
+    downloadCsv(
+      `vision_nc_escalations_${new Date().toISOString().slice(0, 10)}.csv`,
+      ['NC Code', 'Status', 'Data Matrix', 'Missing Operation', 'Balloon', 'AI Class', 'Confidence', 'Operator', 'Shift', 'Repeat Scans', 'Escalated At', 'Cleared By', 'Disposition', 'Remarks', 'Cleared At'],
+      ncs.map((n) => [
+        n.ncCode,
+        n.status,
+        n.dataMatrix,
+        n.missingOperationName,
+        n.balloon || '',
+        n.aiClass || '',
+        n.aiConfidence != null ? `${Math.round(n.aiConfidence * 100)}%` : '',
+        n.operatorName || '',
+        n.shiftName || '',
+        n.repeatScanCount,
+        formatIst(n.escalatedAt),
+        n.clearedByName || '',
+        n.disposition || '',
+        n.clearanceRemarks || '',
+        formatIst(n.clearedAt),
+      ])
+    );
+  };
+
+  const isAuthority = currentUser?.role === 'ADMIN' || currentUser?.role === 'SUPERVISOR';
 
   return (
-    <div style={{ padding: 32, maxWidth: 1200, margin: '0 auto' }}>
-      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 32 }}>
-        <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
-          <div style={{ width: 48, height: 48, background: 'var(--copper-bronze)', borderRadius: 12, display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
-            <Camera size={24} color="white" />
+    <div style={{ maxWidth: 1380, margin: '0 auto', display: 'flex', flexDirection: 'column', gap: 20 }}>
+      {/* Header */}
+      <div
+        className="card"
+        style={{
+          padding: '16px 22px',
+          display: 'flex',
+          alignItems: 'center',
+          justifyContent: 'space-between',
+          flexWrap: 'wrap',
+          gap: 16,
+          border: '1px solid var(--silk)',
+        }}
+      >
+        <div style={{ display: 'flex', alignItems: 'center', gap: 14 }}>
+          <div
+            style={{
+              width: 42,
+              height: 42,
+              borderRadius: 10,
+              background: 'linear-gradient(135deg, var(--copper-bronze), var(--copper-dark))',
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'center',
+              color: 'white',
+            }}
+          >
+            <Target size={20} strokeWidth={1.75} />
           </div>
           <div>
-            <h1 style={{ fontSize: 24, fontWeight: 700, color: 'var(--charcoal)', margin: 0 }}>AI Vision Inspections</h1>
-            <p style={{ fontSize: 14, color: 'var(--slate)', margin: '4px 0 0 0' }}>Live stream of computer vision results</p>
+            <h2 style={{ fontSize: 18, fontWeight: 600, color: 'var(--charcoal)', letterSpacing: '-0.02em', margin: 0 }}>
+              Vision Audit, NC Escalations & NFC Registry
+            </h2>
+            <p style={{ fontSize: 12, color: 'var(--ash)', margin: '2px 0 0' }}>
+              PostgreSQL Production Traceability · Higher-Authority Clearances · Repeat-NC Tracking
+            </p>
+          </div>
+        </div>
+
+        <Link
+          to="/pqc/auto-vision-inspection"
+          className="btn btn-primary"
+          style={{ minHeight: 38, gap: 8, textDecoration: 'none' }}
+        >
+          <ScanBarcode size={15} /> Open Live Inspection Console
+        </Link>
+      </div>
+
+      {/* Live KPI Summary Strip */}
+      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(185px, 1fr))', gap: 14 }}>
+        <div className="card" style={{ padding: 16, border: '1px solid var(--silk)' }}>
+          <div className="font-mono" style={{ fontSize: 10, color: 'var(--ash)', textTransform: 'uppercase' }}>Total Inspected</div>
+          <div className="font-mono" style={{ fontSize: 24, fontWeight: 700, color: 'var(--charcoal)', marginTop: 4 }}>
+            {summary?.totalInspections ?? '—'}
+          </div>
+          <div style={{ fontSize: 11, color: 'var(--ash)', marginTop: 2 }}>
+            {summary?.passedCount ?? 0} pass · {summary?.failedCount ?? 0} fail
+          </div>
+        </div>
+
+        <div className="card" style={{ padding: 16, border: '1px solid var(--silk)' }}>
+          <div className="font-mono" style={{ fontSize: 10, color: 'var(--ash)', textTransform: 'uppercase' }}>First-Pass Yield</div>
+          <div className="font-mono" style={{ fontSize: 24, fontWeight: 700, color: 'var(--status-completed)', marginTop: 4 }}>
+            {summary ? `${summary.firstPassYieldPct.toFixed(1)}%` : '—'}
+          </div>
+          <div style={{ fontSize: 11, color: 'var(--ash)', marginTop: 2 }}>Sabre Turbine Housing</div>
+        </div>
+
+        <div
+          className="card"
+          style={{
+            padding: 16,
+            border: (summary?.lockedNcCount || 0) > 0 ? '1.5px solid var(--status-rejected)' : '1px solid var(--silk)',
+            background: (summary?.lockedNcCount || 0) > 0 ? '#FDF7F7' : 'var(--warm-white)',
+          }}
+        >
+          <div className="font-mono" style={{ fontSize: 10, color: 'var(--status-rejected)', textTransform: 'uppercase' }}>Active Line Locks</div>
+          <div className="font-mono" style={{ fontSize: 24, fontWeight: 700, color: 'var(--status-rejected)', marginTop: 4 }}>
+            {summary?.lockedNcCount ?? 0}
+          </div>
+          <div style={{ fontSize: 11, color: 'var(--ash)', marginTop: 2 }}>
+            {summary?.totalNcEscalations ?? 0} total NC escalations
+          </div>
+        </div>
+
+        <div className="card" style={{ padding: 16, border: '1px solid var(--silk)' }}>
+          <div className="font-mono" style={{ fontSize: 10, color: 'var(--copper-bronze)', textTransform: 'uppercase' }}>Repeat-NC Parts</div>
+          <div className="font-mono" style={{ fontSize: 24, fontWeight: 700, color: 'var(--copper-bronze)', marginTop: 4 }}>
+            {summary?.repeatNcScans ?? 0}
+          </div>
+          <div style={{ fontSize: 11, color: 'var(--ash)', marginTop: 2 }}>
+            {summary?.repeatNcParts ?? 0} NC parts returned for re-scan
           </div>
         </div>
       </div>
 
-      <div className="card">
-        <table style={{ width: '100%', borderCollapse: 'collapse' }}>
-          <thead>
-            <tr style={{ borderBottom: '1px solid var(--silk)', textAlign: 'left', fontSize: 14, color: 'var(--slate)' }}>
-              <th style={{ padding: '16px 24px', fontWeight: 500 }}>Date/Time</th>
-              <th style={{ padding: '16px 24px', fontWeight: 500 }}>Part ID</th>
-              <th style={{ padding: '16px 24px', fontWeight: 500 }}>Data Matrix</th>
-              <th style={{ padding: '16px 24px', fontWeight: 500 }}>Defects</th>
-              <th style={{ padding: '16px 24px', fontWeight: 500 }}>Status</th>
-              <th style={{ padding: '16px 24px' }}></th>
-            </tr>
-          </thead>
-          <tbody>
-            {results.length === 0 ? (
+      {/* Navigation Tabs & Search/Export Toolbar */}
+      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 12 }}>
+        <div
+          style={{
+            display: 'inline-flex',
+            background: 'var(--linen)',
+            padding: 4,
+            borderRadius: 10,
+            border: '1px solid var(--silk)',
+            gap: 4,
+            flexWrap: 'wrap',
+          }}
+        >
+          {[
+            { id: 'inspections' as const, label: `Inspection Log (${results.length})` },
+            { id: 'ncs' as const, label: `NC Escalations (${ncs.length})` },
+            { id: 'repeat' as const, label: `Repeat-NC Report (${repeatResults.length})` },
+            { id: 'nfc' as const, label: `NFC Workers & Shifts` },
+          ].map((t) => (
+            <button
+              key={t.id}
+              onClick={() => setTab(t.id)}
+              style={{
+                padding: '8px 14px',
+                borderRadius: 8,
+                border: 'none',
+                cursor: 'pointer',
+                fontSize: 13,
+                fontWeight: tab === t.id ? 600 : 500,
+                background: tab === t.id ? 'white' : 'transparent',
+                color: tab === t.id ? 'var(--charcoal)' : 'var(--slate)',
+                boxShadow: tab === t.id ? 'var(--shadow-card)' : 'none',
+              }}
+            >
+              {t.label}
+            </button>
+          ))}
+        </div>
+
+        {tab !== 'nfc' && (
+          <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
+            <div style={{ position: 'relative' }}>
+              <Search size={14} color="var(--ash)" style={{ position: 'absolute', left: 10, top: '50%', transform: 'translateY(-50%)' }} />
+              <input
+                className="input"
+                placeholder="Search Data Matrix, NC code, operator..."
+                value={search}
+                onChange={(e) => setSearch(e.target.value)}
+                style={{ minHeight: 36, paddingLeft: 32, width: 260 }}
+              />
+            </div>
+
+            {tab === 'ncs' && (
+              <select
+                className="input"
+                value={ncFilter}
+                onChange={(e) => setNcFilter(e.target.value as any)}
+                style={{ width: 130, minHeight: 36 }}
+              >
+                <option value="ALL">All NCs</option>
+                <option value="LOCKED">Locked Only</option>
+                <option value="CLEARED">Cleared Only</option>
+              </select>
+            )}
+
+            <button
+              className="btn btn-secondary"
+              style={{ minHeight: 36, padding: '0 12px', gap: 6, fontSize: 12 }}
+              onClick={() => {
+                if (tab === 'ncs') exportNcsCsv();
+                else if (tab === 'repeat') exportInspectionsCsv(repeatResults, `repeat_nc_report_${new Date().toISOString().slice(0, 10)}.csv`);
+                else exportInspectionsCsv(results, `vision_inspections_${new Date().toISOString().slice(0, 10)}.csv`);
+              }}
+            >
+              <Download size={14} /> Export CSV
+            </button>
+          </div>
+        )}
+      </div>
+
+      {/* ================================================================== */}
+      {/* TAB 1 & TAB 3: INSPECTION LOG / REPEAT-NC REPORT                   */}
+      {/* ================================================================== */}
+      {(tab === 'inspections' || tab === 'repeat') && (
+        <div className="table-container" style={{ border: '1px solid var(--silk)' }}>
+          <table>
+            <thead>
               <tr>
-                <td colSpan={6} style={{ padding: 32, textAlign: 'center', color: 'var(--ash)' }}>
-                  No AI inspection records found. Start scanning parts to see results here!
-                </td>
+                <th>Date / Time (IST)</th>
+                <th>Data Matrix</th>
+                <th>Scan #</th>
+                <th>Operator & Shift</th>
+                <th>Status</th>
+                <th></th>
               </tr>
-            ) : (
-              results.map((result) => (
-                <React.Fragment key={result.id}>
-                  <tr 
-                    style={{ borderBottom: '1px solid var(--silk)', cursor: 'pointer', background: expandedRow === result.id ? 'var(--bone-white)' : 'transparent' }}
-                    onClick={() => toggleRow(result.id)}
-                  >
-                    <td style={{ padding: '16px 24px', fontSize: 14 }}>
-                      {new Date(result.inspectedAt).toLocaleString('en-IN', { timeZone: 'Asia/Kolkata', year: 'numeric', month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit', second: '2-digit', timeZoneName: 'short' })}
-                    </td>
-                    <td style={{ padding: '16px 24px', fontWeight: 500, color: 'var(--charcoal)' }}>
-                      {result.partId}
-                    </td>
-                    <td style={{ padding: '16px 24px', fontSize: 14, color: 'var(--slate)' }}>
-                      {result.dataMatrix}
-                    </td>
-                    <td style={{ padding: '16px 24px' }}>
-                      {result.defectsFound > 0 ? (
-                        <span style={{ color: 'var(--status-rejected)', fontWeight: 600 }}>{result.defectsFound} Defects</span>
-                      ) : (
-                        <span style={{ color: 'var(--ash)' }}>0</span>
-                      )}
-                    </td>
-                    <td style={{ padding: '16px 24px' }}>
-                      {result.overallResult === 'PASS' ? (
-                        <span className="badge badge-approved" style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
-                          <CheckCircle2 size={14} /> PASS
-                        </span>
-                      ) : (
-                        <span className="badge badge-rejected" style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
-                          <AlertCircle size={14} /> FAIL
-                        </span>
-                      )}
-                    </td>
-                    <td style={{ padding: '16px 24px', textAlign: 'right' }}>
-                      {expandedRow === result.id ? <ChevronUp size={20} color="var(--ash)" /> : <ChevronDown size={20} color="var(--ash)" />}
-                    </td>
-                  </tr>
-                  
-                  {expandedRow === result.id && (
-                    <tr>
-                      <td colSpan={6} style={{ padding: 0 }}>
-                        <div style={{ padding: '24px 48px', background: 'var(--bone-white)', borderBottom: '1px solid var(--silk)' }}>
-                          <h4 style={{ fontSize: 14, fontWeight: 600, color: 'var(--charcoal)', marginBottom: 16 }}>AI Checkpoint Details</h4>
-                          <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
-                            {(result.checkpoints || []).map(cp => (
-                              <div key={cp.id} style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', padding: '12px 16px', background: 'white', borderRadius: 8, border: '1px solid var(--silk)' }}>
-                                <div style={{ display: 'flex', alignItems: 'center', gap: 16 }}>
-                                  <div style={{ width: 8, height: 8, borderRadius: '50%', background: cp.result === 'PASS' ? 'var(--status-approved)' : 'var(--status-rejected)' }} />
-                                  <div>
-                                    <div style={{ fontSize: 14, fontWeight: 500, color: 'var(--charcoal)' }}>{cp.name}</div>
-                                    <div style={{ fontSize: 12, color: 'var(--slate)', marginTop: 4 }}>Expected: {cp.expectedClass} | Balloon: {cp.balloon}</div>
-                                  </div>
-                                </div>
-                                <div style={{ textAlign: 'right' }}>
-                                  <div style={{ fontSize: 14, fontWeight: 500, color: cp.result === 'PASS' ? 'var(--status-approved)' : 'var(--status-rejected)' }}>
-                                    AI: {cp.aiClass} ({(cp.aiConfidence * 100).toFixed(0)}%)
-                                  </div>
-                                  {cp.defectType && (
-                                    <div style={{ fontSize: 12, color: 'var(--status-rejected)', marginTop: 4 }}>{cp.defectType}</div>
-                                  )}
-                                </div>
-                              </div>
-                            ))}
+            </thead>
+            <tbody>
+              {loading && results.length === 0 ? (
+                <tr>
+                  <td colSpan={6} style={{ textAlign: 'center', padding: 36, color: 'var(--ash)' }}>
+                    Loading records from PostgreSQL...
+                  </td>
+                </tr>
+              ) : (tab === 'repeat' ? repeatResults : results).length === 0 ? (
+                <tr>
+                  <td colSpan={6} style={{ textAlign: 'center', padding: 40, color: 'var(--ash)' }}>
+                    {tab === 'repeat'
+                      ? 'No Repeat-NC part re-scans recorded yet. Whenever a previously rejected Data Matrix returns after REWORK, it is automatically logged here.'
+                      : 'No optical inspection records found.'}
+                  </td>
+                </tr>
+              ) : (
+                (tab === 'repeat' ? repeatResults : results).map((r) => (
+                  <React.Fragment key={r.id}>
+                    <tr
+                      onClick={() => setExpandedRow(expandedRow === r.id ? null : r.id)}
+                      style={{
+                        cursor: 'pointer',
+                        background: expandedRow === r.id ? 'var(--bone-white)' : 'transparent',
+                        borderBottom: '1px solid var(--silk)',
+                      }}
+                    >
+                      <td className="font-mono" style={{ fontSize: 12 }}>{formatIst(r.inspectedAt)}</td>
+                      <td>
+                        <div className="font-mono" style={{ fontWeight: 600, color: 'var(--charcoal)' }}>
+                          {r.dataMatrix || r.partId}
+                        </div>
+                        {r.isRepeatNc && (
+                          <span
+                            className="badge badge-rework"
+                            style={{ marginTop: 4, gap: 4, fontSize: 9.5 }}
+                          >
+                            <Repeat size={10} /> REPEAT-NC · PRIOR {r.priorNcCode}
+                          </span>
+                        )}
+                      </td>
+                      <td className="font-mono" style={{ fontSize: 12 }}>#{r.scanAttempt || 1}</td>
+                      <td>
+                        <div style={{ fontSize: 13, fontWeight: 500, color: 'var(--charcoal)' }}>
+                          {r.operatorName || 'Unassigned'}
+                        </div>
+                        <div className="font-mono" style={{ fontSize: 10, color: 'var(--ash)' }}>
+                          {r.shiftName || '—'} {r.operatorNfcUid ? `· NFC ${r.operatorNfcUid}` : ''}
+                        </div>
+                      </td>
+                      <td>
+                        {r.overallResult === 'PASS' ? (
+                          <span className="badge badge-completed" style={{ gap: 4 }}>
+                            <CheckCircle2 size={12} /> PASS
+                          </span>
+                        ) : (
+                          <span className="badge badge-rejected" style={{ gap: 4 }}>
+                            <AlertTriangle size={12} /> FAIL ({r.defectsFound})
+                          </span>
+                        )}
+                      </td>
+                      <td style={{ textAlign: 'right' }}>
+                        {expandedRow === r.id ? <ChevronUp size={16} color="var(--ash)" /> : <ChevronDown size={16} color="var(--ash)" />}
+                      </td>
+                    </tr>
+
+                    {expandedRow === r.id && (
+                      <tr>
+                        <td colSpan={6} style={{ padding: '16px 24px', background: 'var(--bone-white)', borderBottom: '1px solid var(--silk)' }}>
+                          <div className="font-mono" style={{ fontSize: 11, fontWeight: 600, color: 'var(--ash)', marginBottom: 10 }}>
+                            CHECKPOINT VERIFICATION BREAKDOWN
                           </div>
+                          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(260px, 1fr))', gap: 10 }}>
+                            {(r.checkpoints || []).map((cp, idx) => {
+                              const status = cp.resultStatus || cp.result || 'PASS';
+                              const pass = status === 'PASS';
+                              return (
+                                <div
+                                  key={cp.id || idx}
+                                  style={{
+                                    padding: '10px 14px',
+                                    borderRadius: 8,
+                                    background: 'white',
+                                    border: `1px solid ${pass ? 'var(--silk)' : 'rgba(139, 58, 58, 0.35)'}`,
+                                    display: 'flex',
+                                    justifyContent: 'space-between',
+                                    alignItems: 'center',
+                                    gap: 10,
+                                  }}
+                                >
+                                  <div>
+                                    <div style={{ fontSize: 13, fontWeight: 600, color: 'var(--charcoal)' }}>
+                                      {cp.checkpointName || cp.name}
+                                    </div>
+                                    <div className="font-mono" style={{ fontSize: 10, color: 'var(--ash)' }}>
+                                      {cp.balloon || '—'} · Expects {cp.expectedClass}
+                                    </div>
+                                  </div>
+                                  <div style={{ textAlign: 'right' }}>
+                                    <div
+                                      className="font-mono"
+                                      style={{ fontSize: 11, fontWeight: 600, color: pass ? 'var(--status-completed)' : 'var(--status-rejected)' }}
+                                    >
+                                      {cp.aiClass} ({Math.round((cp.aiConfidence || 0) * 100)}%)
+                                    </div>
+                                    {cp.defectType && (
+                                      <div className="font-mono" style={{ fontSize: 10, color: 'var(--status-rejected)' }}>
+                                        {cp.defectType}
+                                      </div>
+                                    )}
+                                  </div>
+                                </div>
+                              );
+                            })}
+                          </div>
+                        </td>
+                      </tr>
+                    )}
+                  </React.Fragment>
+                ))
+              )}
+            </tbody>
+          </table>
+        </div>
+      )}
+
+      {/* ================================================================== */}
+      {/* TAB 2: NC ESCALATIONS & HIGHER-AUTHORITY CLEARANCES                */}
+      {/* ================================================================== */}
+      {tab === 'ncs' && (
+        <div className="table-container" style={{ border: '1px solid var(--silk)' }}>
+          <table>
+            <thead>
+              <tr>
+                <th>NC Code & Status</th>
+                <th>Data Matrix</th>
+                <th>Missing Operation</th>
+                <th>Operator & Shift</th>
+                <th>Repeat Scans</th>
+                <th>Clearance / Disposition</th>
+                <th>Action</th>
+              </tr>
+            </thead>
+            <tbody>
+              {ncs.length === 0 ? (
+                <tr>
+                  <td colSpan={7} style={{ textAlign: 'center', padding: 40, color: 'var(--ash)' }}>
+                    No Vision NC escalations recorded.
+                  </td>
+                </tr>
+              ) : (
+                ncs.map((nc) => {
+                  const isLocked = nc.status === 'LOCKED';
+                  return (
+                    <tr key={nc.id} style={{ borderBottom: '1px solid var(--silk)', background: isLocked ? '#FDF7F7' : 'transparent' }}>
+                      <td>
+                        <div className="font-mono" style={{ fontWeight: 700, color: 'var(--charcoal)' }}>{nc.ncCode}</div>
+                        <span className={isLocked ? 'badge badge-rejected' : 'badge badge-completed'} style={{ marginTop: 4, gap: 4 }}>
+                          {isLocked ? <Lock size={10} /> : <Unlock size={10} />}
+                          {nc.status}
+                        </span>
+                      </td>
+                      <td>
+                        <div className="font-mono" style={{ fontWeight: 600, color: 'var(--charcoal)' }}>{nc.dataMatrix}</div>
+                        <div className="font-mono" style={{ fontSize: 10, color: 'var(--ash)' }}>{formatIst(nc.escalatedAt)}</div>
+                      </td>
+                      <td>
+                        <div style={{ fontWeight: 600, color: 'var(--status-rejected)' }}>{nc.missingOperationName}</div>
+                        <div className="font-mono" style={{ fontSize: 10, color: 'var(--ash)' }}>
+                          {nc.balloon || '—'} · {nc.aiClass} ({Math.round((nc.aiConfidence || 0) * 100)}%)
+                        </div>
+                      </td>
+                      <td>
+                        <div style={{ fontSize: 13 }}>{nc.operatorName || 'Unassigned'}</div>
+                        <div className="font-mono" style={{ fontSize: 10, color: 'var(--ash)' }}>{nc.shiftName || '—'}</div>
+                      </td>
+                      <td className="font-mono" style={{ fontWeight: 600, color: nc.repeatScanCount > 0 ? 'var(--copper-bronze)' : 'var(--ash)' }}>
+                        {nc.repeatScanCount > 0 ? `${nc.repeatScanCount} repeat(s)` : '0'}
+                      </td>
+                      <td>
+                        {nc.status === 'CLEARED' ? (
+                          <div style={{ fontSize: 12 }}>
+                            <div style={{ fontWeight: 600, color: 'var(--charcoal)' }}>
+                              {nc.disposition} · {nc.clearedByName}
+                            </div>
+                            <div style={{ fontSize: 11, color: 'var(--ash)' }}>{nc.clearanceRemarks || '—'}</div>
+                          </div>
+                        ) : (
+                          <span style={{ fontSize: 12, color: 'var(--status-rejected)', fontWeight: 500 }}>
+                            Awaiting Higher Authority
+                          </span>
+                        )}
+                      </td>
+                      <td>
+                        <div style={{ display: 'flex', gap: 6 }}>
+                          {isLocked ? (
+                            <button
+                              className="btn"
+                              style={{
+                                minHeight: 30,
+                                padding: '0 10px',
+                                fontSize: 11,
+                                background: 'var(--status-rejected)',
+                                color: 'white',
+                                gap: 4,
+                              }}
+                              onClick={() => {
+                                setClearingTarget(nc);
+                                setClearError(null);
+                              }}
+                            >
+                              <Unlock size={12} /> Clear
+                            </button>
+                          ) : (
+                            <span style={{ fontSize: 11, color: 'var(--ash)' }}>Closed</span>
+                          )}
                         </div>
                       </td>
                     </tr>
+                  );
+                })
+              )}
+            </tbody>
+          </table>
+        </div>
+      )}
+
+      {/* ================================================================== */}
+      {/* TAB 4: NFC WORKER BADGE REGISTRY & SHIFT TAP-IN LOG                */}
+      {/* ================================================================== */}
+      {tab === 'nfc' && (
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 20 }}>
+          <div className="card" style={{ padding: 20, border: '1px solid var(--silk)' }}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 14, flexWrap: 'wrap', gap: 8 }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+                <Nfc size={18} color="var(--copper-bronze)" />
+                <div>
+                  <h3 style={{ fontSize: 15, fontWeight: 600, color: 'var(--charcoal)', margin: 0 }}>
+                    MES User NFC Badge & Higher-Authority PIN Assignment
+                  </h3>
+                  <div style={{ fontSize: 12, color: 'var(--ash)' }}>
+                    Click an NFC UID field and tap a physical RFID/NFC card on your USB reader to bind it directly to that MES user in PostgreSQL.
+                  </div>
+                </div>
+              </div>
+              {nfcSaveMsg && (
+                <span
+                  style={{
+                    fontSize: 12,
+                    fontWeight: 500,
+                    color: nfcSaveMsg.type === 'ok' ? 'var(--status-completed)' : 'var(--status-rejected)',
+                  }}
+                >
+                  {nfcSaveMsg.text}
+                </span>
+              )}
+            </div>
+
+            <div className="table-container" style={{ boxShadow: 'none', border: '1px solid var(--silk)' }}>
+              <table>
+                <thead>
+                  <tr>
+                    <th>Employee</th>
+                    <th>Role</th>
+                    <th>NFC Badge UID</th>
+                    <th>Authority PIN (Admin / Supervisor)</th>
+                    <th>Save</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {nfcUsers.map((u) => {
+                    const draft = nfcDrafts[u.id] || { nfcUid: u.nfcUid || '', authorityPin: '' };
+                    const canClearNc = u.role === 'ADMIN' || u.role === 'SUPERVISOR';
+                    return (
+                      <tr key={u.id} style={{ borderBottom: '1px solid var(--silk)' }}>
+                        <td>
+                          <div style={{ fontWeight: 600, color: 'var(--charcoal)' }}>{u.fullName}</div>
+                          <div className="font-mono" style={{ fontSize: 11, color: 'var(--ash)' }}>
+                            @{u.username} {u.employeeCode ? `· ${u.employeeCode}` : ''}
+                          </div>
+                        </td>
+                        <td>
+                          <span className={canClearNc ? 'badge badge-in-progress' : 'badge badge-pending'}>
+                            {u.role.replace('_', ' ')}
+                          </span>
+                        </td>
+                        <td>
+                          <input
+                            className="input input-mono"
+                            placeholder="Tap NFC card or type UID..."
+                            value={draft.nfcUid}
+                            onChange={(e) =>
+                              setNfcDrafts((prev) => ({
+                                ...prev,
+                                [u.id]: { ...draft, nfcUid: e.target.value },
+                              }))
+                            }
+                            style={{ minHeight: 34, maxWidth: 230 }}
+                          />
+                        </td>
+                        <td>
+                          {canClearNc ? (
+                            <input
+                              type="password"
+                              className="input input-mono"
+                              placeholder={u.hasAuthorityPin ? 'PIN configured (enter to change)' : 'Set 4-6 digit PIN...'}
+                              value={draft.authorityPin}
+                              onChange={(e) =>
+                                setNfcDrafts((prev) => ({
+                                  ...prev,
+                                  [u.id]: { ...draft, authorityPin: e.target.value },
+                                }))
+                              }
+                              style={{ minHeight: 34, maxWidth: 230 }}
+                            />
+                          ) : (
+                            <span style={{ fontSize: 11, color: 'var(--ash)' }}>Operator level</span>
+                          )}
+                        </td>
+                        <td>
+                          <button
+                            className="btn btn-secondary"
+                            disabled={savingUserId === u.id}
+                            onClick={() => handleSaveUserNfc(u.id)}
+                            style={{ minHeight: 34, padding: '0 12px', fontSize: 12, gap: 6 }}
+                          >
+                            <Save size={13} /> {savingUserId === u.id ? 'Saving...' : 'Save'}
+                          </button>
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          </div>
+
+          {/* Shift Tap-In History */}
+          <div className="card" style={{ padding: 20, border: '1px solid var(--silk)' }}>
+            <h3 style={{ fontSize: 15, fontWeight: 600, color: 'var(--charcoal)', marginBottom: 12 }}>
+              Worker NFC Shift Tap-In Audit Trail
+            </h3>
+            <div className="table-container" style={{ boxShadow: 'none', border: '1px solid var(--silk)' }}>
+              <table>
+                <thead>
+                  <tr>
+                    <th>Operator</th>
+                    <th>NFC UID</th>
+                    <th>Shift</th>
+                    <th>Station</th>
+                    <th>Tapped In (IST)</th>
+                    <th>Status</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {shiftSessions.length === 0 ? (
+                    <tr>
+                      <td colSpan={6} style={{ textAlign: 'center', padding: 28, color: 'var(--ash)' }}>
+                        No NFC shift tap-ins logged yet.
+                      </td>
+                    </tr>
+                  ) : (
+                    shiftSessions.map((s) => (
+                      <tr key={s.id} style={{ borderBottom: '1px solid var(--silk)' }}>
+                        <td style={{ fontWeight: 500, color: 'var(--charcoal)' }}>{s.operatorName}</td>
+                        <td className="font-mono" style={{ fontSize: 12 }}>{s.nfcUid}</td>
+                        <td style={{ fontSize: 12 }}>{s.shiftName}</td>
+                        <td className="font-mono" style={{ fontSize: 12 }}>{s.stationName}</td>
+                        <td className="font-mono" style={{ fontSize: 12 }}>{formatIst(s.tappedInAt)}</td>
+                        <td>
+                          <span className={s.isActive ? 'badge badge-completed' : 'badge badge-pending'}>
+                            {s.isActive ? 'ACTIVE ON SHIFT' : 'SIGNED OUT'}
+                          </span>
+                        </td>
+                      </tr>
+                    ))
                   )}
-                </React.Fragment>
-              ))
-            )}
-          </tbody>
-        </table>
-      </div>
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Higher-Authority Clearance Modal */}
+      {clearingTarget && (
+        <div
+          style={{
+            position: 'fixed',
+            inset: 0,
+            background: 'rgba(28, 26, 24, 0.5)',
+            backdropFilter: 'blur(4px)',
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+            zIndex: 1000,
+          }}
+          onClick={() => setClearingTarget(null)}
+        >
+          <div
+            className="card"
+            style={{ width: 480, maxWidth: '94vw', padding: 26, background: 'var(--bone-white)', border: '1.5px solid var(--status-rejected)' }}
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 14 }}>
+              <div>
+                <div className="font-mono" style={{ fontSize: 10, color: 'var(--status-rejected)', fontWeight: 700 }}>
+                  HIGHER AUTHORITY NC CLEARANCE
+                </div>
+                <h3 style={{ fontSize: 17, fontWeight: 700, color: 'var(--charcoal)', margin: '2px 0 0' }}>
+                  {clearingTarget.ncCode} · {clearingTarget.dataMatrix}
+                </h3>
+              </div>
+              <button onClick={() => setClearingTarget(null)} style={{ background: 'none', border: 'none', cursor: 'pointer', color: 'var(--ash)' }}>
+                <X size={18} />
+              </button>
+            </div>
+
+            <form onSubmit={handleClearNcSubmit} style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+              <div>
+                <label style={{ display: 'block', fontSize: 11, color: 'var(--slate)', marginBottom: 4 }}>Supervisor NFC Badge Tap</label>
+                <input
+                  className="input input-mono"
+                  placeholder="Tap Supervisor NFC badge..."
+                  value={clearNfcUid}
+                  onChange={(e) => setClearNfcUid(e.target.value)}
+                />
+              </div>
+              <div>
+                <label style={{ display: 'block', fontSize: 11, color: 'var(--slate)', marginBottom: 4 }}>Or Authority PIN</label>
+                <input
+                  type="password"
+                  className="input input-mono"
+                  placeholder={isAuthority ? 'Optional (Signed in as Authority)' : 'Enter Higher-Authority PIN'}
+                  value={clearPin}
+                  onChange={(e) => setClearPin(e.target.value)}
+                />
+              </div>
+              <div>
+                <label style={{ display: 'block', fontSize: 11, color: 'var(--slate)', marginBottom: 4 }}>Disposition</label>
+                <select className="input" value={clearDisposition} onChange={(e) => setClearDisposition(e.target.value)}>
+                  <option value="QUARANTINED">Quarantined (Red Bin)</option>
+                  <option value="REWORK">Sent for Rework / Re-Tapping</option>
+                  <option value="SCRAP">Scrapped</option>
+                  <option value="FALSE_ALARM_OVERRIDE">Verified OK (False Alarm Override)</option>
+                </select>
+              </div>
+              <div>
+                <label style={{ display: 'block', fontSize: 11, color: 'var(--slate)', marginBottom: 4 }}>Clearance Remarks *</label>
+                <textarea
+                  className="input"
+                  rows={3}
+                  required
+                  placeholder="Document containment / corrective action..."
+                  value={clearRemarks}
+                  onChange={(e) => setClearRemarks(e.target.value)}
+                  style={{ padding: 10 }}
+                />
+              </div>
+              {clearError && <div style={{ fontSize: 12, color: 'var(--status-rejected)' }}>{clearError}</div>}
+              <button
+                type="submit"
+                className="btn"
+                disabled={submittingClear}
+                style={{ background: 'var(--status-rejected)', color: 'white', gap: 8 }}
+              >
+                <Unlock size={15} /> {submittingClear ? 'Authorizing...' : 'Clear NC Lock & Resume Line'}
+              </button>
+            </form>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

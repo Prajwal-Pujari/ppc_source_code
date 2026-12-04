@@ -1,283 +1,1569 @@
-import React, { useState, useEffect, useRef } from 'react';
-import Webcam from 'react-webcam';
-import { Html5QrcodeScanner, Html5QrcodeSupportedFormats } from 'html5-qrcode';
-import { Camera, ScanBarcode, CheckCircle2, Circle, Target, ChevronRight, Play, Square } from 'lucide-react';
-import api from '@/lib/axios';
+import React, { useEffect, useState, useRef, useCallback } from 'react';
+import { Link } from 'react-router-dom';
+import {
+  CheckCircle2,
+  XCircle,
+  AlertTriangle,
+  Lock,
+  Unlock,
+  ScanBarcode,
+  Nfc,
+  ShieldAlert,
+  RotateCcw,
+  Sliders,
+  ArrowRight,
+  Cpu,
+  History,
+  UserCheck,
+  LogOut,
+  Check,
+  X,
+  Zap,
+  Hand,
+} from 'lucide-react';
+import { useUiStore } from '@/store/uiStore';
+import { useAuthStore } from '@/store/authStore';
+import OpticalViewfinder from '@/components/vision/OpticalViewfinder';
+import {
+  SABRE_CHECKPOINTS,
+  getCameraEngineUrl,
+  setCameraEngineUrl,
+  fetchOpticalLive,
+  updateOpticalCameraConfig,
+  getActiveNcLock,
+  getActiveNfcSession,
+  tapInWorkerNfc,
+  signOutNfcSession,
+  getPartHistory,
+  submitVisionResult,
+  clearVisionNc,
+} from '@/api/vision.api';
+import type {
+  SabreCheckpointSpec,
+  OpticalLiveState,
+  VisionNcEscalation,
+  VisionNfcShiftSession,
+  PartHistoryResponse,
+} from '@/api/vision.api';
 
-type InspectionStage = 'SCANNING' | 'INSPECTING' | 'COMPLETED';
-
-interface Checkpoint {
-  id: string;
-  name: string;
-  description: string;
-  status: 'PENDING' | 'CHECKING' | 'PASSED' | 'FAILED';
+interface EvaluatedCheckpoint {
+  spec: SabreCheckpointSpec;
+  status: 'PENDING' | 'PASSED' | 'FAILED';
+  aiClass?: string;
+  aiConfidence?: number;
+  defectType?: string | null;
 }
 
-const INITIAL_CHECKPOINTS: Checkpoint[] = [
-  { id: 'group_a', name: 'Balloons 62-66', description: 'Check main bore presence and profile', status: 'PENDING' },
-  { id: 'group_b', name: 'Balloons 70-73', description: 'Verify 3x M6 Threaded Holes', status: 'PENDING' },
-  { id: 'group_c', name: 'Balloons 10-13', description: 'Validate flange holes', status: 'PENDING' }
-];
+const STATION_NAME = 'STATION-1';
+const PASS_CONF_THRESHOLD = 0.72;
+const FAIL_CONF_THRESHOLD = 0.78;
+const PASS_HOLD_MS = 1000; // 1.0s continuous AI agreement to auto-pass
+const FAIL_HOLD_MS = 1600; // 1.6s continuous AI missing detection to auto-trigger NC lock
+const STEP_TRANSITION_COOLDOWN_MS = 1100; // Brief pause so operator moves to next feature
+
+function playTone(type: 'start' | 'pass' | 'complete' | 'fail') {
+  try {
+    const AudioCtx = window.AudioContext || (window as any).webkitAudioContext;
+    if (!AudioCtx) return;
+    const ctx = new AudioCtx();
+    const beep = (freq: number, start: number, dur: number, gainVal = 0.08) => {
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = type === 'fail' ? 'sawtooth' : 'sine';
+      osc.frequency.setValueAtTime(freq, ctx.currentTime + start);
+      gain.gain.setValueAtTime(gainVal, ctx.currentTime + start);
+      gain.gain.exponentialRampToValueAtTime(0.0001, ctx.currentTime + start + dur);
+      osc.connect(gain);
+      gain.connect(ctx.destination);
+      osc.start(ctx.currentTime + start);
+      osc.stop(ctx.currentTime + start + dur);
+    };
+    if (type === 'start') beep(660, 0, 0.12);
+    else if (type === 'pass') beep(880, 0, 0.14);
+    else if (type === 'complete') {
+      beep(784, 0, 0.12);
+      beep(1046, 0.14, 0.22);
+    } else if (type === 'fail') {
+      beep(280, 0, 0.22, 0.12);
+      beep(210, 0.26, 0.35, 0.12);
+    }
+  } catch {
+    // Audio optional
+  }
+}
 
 export default function AutoVisionInspectionPage() {
-  const [stage, setStage] = useState<InspectionStage>('SCANNING');
-  const [partId, setPartId] = useState<string | null>(null);
-  const [checkpoints, setCheckpoints] = useState<Checkpoint[]>(INITIAL_CHECKPOINTS);
-  const [activeCheckIndex, setActiveCheckIndex] = useState<number>(0);
-  const [isScannerRunning, setIsScannerRunning] = useState(false);
+  const setPageTitle = useUiStore((s: any) => s.setPageTitle);
+  const currentUser = useAuthStore((s) => s.user);
 
-  const checkScannerStatus = async () => {
-    try {
-      const res = await api.get('/vision/scanner-status');
-      setIsScannerRunning(res.data.running);
-    } catch (e) {
-      console.error('Failed to check scanner status', e);
-    }
-  };
+  // Autonomous Zero-Click Mode (Default ON)
+  const [autonomous, setAutonomous] = useState(true);
+  const [lockProgress, setLockProgress] = useState(0);
+  const [lockTone, setLockTone] = useState<'pass' | 'fail' | 'idle'>('idle');
+  const [lockHint, setLockHint] = useState<string>('WAITING FOR 2D DATA MATRIX');
+  const [autoResetCountdown, setAutoResetCountdown] = useState<number | null>(null);
+
+  const [engineUrl, setEngineUrl] = useState(getCameraEngineUrl());
+  const [engineInput, setEngineInput] = useState(getCameraEngineUrl());
+  const [engineOnline, setEngineOnline] = useState(false);
+  const [live, setLive] = useState<OpticalLiveState | null>(null);
+
+  // Camera Settings Drawer
+  const [showCameraSettings, setShowCameraSettings] = useState(false);
+  const [camSource, setCamSource] = useState('bluefox:0');
+  const [autoExp, setAutoExp] = useState(true);
+  const [exposureUs, setExposureUs] = useState(80000);
+  const [autoWb, setAutoWb] = useState(true);
+  const [cropSize, setCropSize] = useState(960);
+  const [savingCam, setSavingCam] = useState(false);
+
+  // NFC Worker Shift Session (PostgreSQL)
+  const [shiftSession, setShiftSession] = useState<VisionNfcShiftSession | null>(null);
+  const [currentShift, setCurrentShift] = useState('Shift A');
+  const [showNfcModal, setShowNfcModal] = useState(false);
+  const [nfcInput, setNfcInput] = useState('');
+  const [nfcError, setNfcError] = useState<string | null>(null);
+  const [nfcLoading, setNfcLoading] = useState(false);
+
+  // Hard NC Line-Stop Interlock (PostgreSQL)
+  const [activeLock, setActiveLock] = useState<VisionNcEscalation | null>(null);
+  const [clearNfcUid, setClearNfcUid] = useState('');
+  const [clearPin, setClearPin] = useState('');
+  const [clearDisposition, setClearDisposition] = useState('QUARANTINED');
+  const [clearRemarks, setClearRemarks] = useState('');
+  const [clearError, setClearError] = useState<string | null>(null);
+  const [clearingLock, setClearingLock] = useState(false);
+
+  // Inspection Flow State
+  const [dataMatrix, setDataMatrix] = useState('');
+  const [activeSerial, setActiveSerial] = useState<string | null>(null);
+  const [partHistory, setPartHistory] = useState<PartHistoryResponse | null>(null);
+  const [checkpoints, setCheckpoints] = useState<EvaluatedCheckpoint[]>(() =>
+    SABRE_CHECKPOINTS.map((spec) => ({ spec, status: 'PENDING' }))
+  );
+  const [activeIndex, setActiveIndex] = useState(0);
+  const [isCapturing, setIsCapturing] = useState(false);
+  const [stageMessage, setStageMessage] = useState<{ type: 'pass' | 'warn' | 'error'; text: string } | null>(null);
+  const [blockedScanNotice, setBlockedScanNotice] = useState<{
+    serial: string;
+    decision: 'BLOCK_ALREADY_PASSED' | 'BLOCK_NOT_REWORK';
+    title: string;
+    message: string;
+  } | null>(null);
+  const [completedSummary, setCompletedSummary] = useState<{
+    serial: string;
+    result: 'PASS' | 'FAIL';
+    scanAttempt: number;
+    isRepeatNc: boolean;
+    priorNcCode?: string | null;
+  } | null>(null);
+
+  const dmInputRef = useRef<HTMLInputElement>(null);
+  const passDwellRef = useRef<{ startedAt: number | null }>({ startedAt: null });
+  const failDwellRef = useRef<{ startedAt: number | null }>({ startedAt: null });
+  const stepCooldownUntilRef = useRef<number>(0);
+  const lastCompletedSerialRef = useRef<{ serial: string; at: number }>({ serial: '', at: 0 });
+  const isCapturingRef = useRef(false);
 
   useEffect(() => {
-    checkScannerStatus();
-    const interval = setInterval(checkScannerStatus, 5000);
-    return () => clearInterval(interval);
+    isCapturingRef.current = isCapturing;
+  }, [isCapturing]);
+
+  useEffect(() => {
+    setPageTitle('Auto-Vision Inspection');
+  }, [setPageTitle]);
+
+  // Poll Java Spring Boot PostgreSQL for active NC Line-Stop Lock & NFC Shift Session
+  const refreshMesState = useCallback(async () => {
+    try {
+      const [lockRes, nfcRes] = await Promise.all([
+        getActiveNcLock(STATION_NAME),
+        getActiveNfcSession(STATION_NAME),
+      ]);
+      setActiveLock(lockRes.activeLock || null);
+      setCurrentShift(nfcRes.currentShift || 'Shift A');
+      setShiftSession(
+        nfcRes.hasActiveSession ? (nfcRes.activeSession as VisionNfcShiftSession) : null
+      );
+    } catch {
+      // Keep previous state on transient network glitch
+    }
   }, []);
 
-  const handleStartScanner = async () => {
-    try {
-      await api.post('/vision/start-scanner');
-      setIsScannerRunning(true);
-    } catch (e) {
-      console.error('Failed to start scanner', e);
-      alert('Failed to start scanner. It might already be running.');
-    }
-  };
-
-  const handleStopScanner = async () => {
-    try {
-      await api.post('/vision/stop-scanner');
-      setIsScannerRunning(false);
-    } catch (e) {
-      console.error('Failed to stop scanner', e);
-    }
-  };
-  const webcamRef = useRef<Webcam>(null);
   useEffect(() => {
-    if (stage === 'SCANNING') {
-      const qrElement = document.getElementById('qr-reader');
-      // Prevent double initialization if it already has children
-      if (qrElement && qrElement.innerHTML !== '') {
-        qrElement.innerHTML = '';
+    refreshMesState();
+    const t = setInterval(refreshMesState, 4000);
+    return () => clearInterval(t);
+  }, [refreshMesState]);
+
+  const handleResetPart = useCallback(() => {
+    passDwellRef.current.startedAt = null;
+    failDwellRef.current.startedAt = null;
+    setLockProgress(0);
+    setLockTone('idle');
+    setLockHint('WAITING FOR 2D DATA MATRIX');
+    setAutoResetCountdown(null);
+    setActiveSerial(null);
+    setDataMatrix('');
+    setPartHistory(null);
+    setBlockedScanNotice(null);
+    setCompletedSummary(null);
+    setStageMessage(null);
+    setCheckpoints(SABRE_CHECKPOINTS.map((spec) => ({ spec, status: 'PENDING' })));
+    setActiveIndex(0);
+  }, []);
+
+  const handleStartPart = useCallback(async (serialOverride?: string) => {
+    const clean = (serialOverride ?? dataMatrix).trim().toUpperCase();
+    if (!clean) {
+      setStageMessage({ type: 'warn', text: 'Present the 2D Data Matrix to the camera or enter a serial number.' });
+      dmInputRef.current?.focus();
+      return;
+    }
+
+    setBlockedScanNotice(null);
+    setStageMessage(null);
+
+    try {
+      const hist = await getPartHistory(clean);
+      setPartHistory(hist);
+
+      // Enforce strict shop-floor re-scan gatekeeping:
+      // - Already ALL GREEN (PASS) -> tell operator "Already Cleared (All Green)" & block
+      // - Prior NC NOT closed as REWORK -> say NO & refuse entry
+      if (!hist.allowed) {
+        lastCompletedSerialRef.current = { serial: clean, at: Date.now() };
+        setActiveSerial(null);
+        setDataMatrix('');
+        setCompletedSummary(null);
+        setBlockedScanNotice({
+          serial: clean,
+          decision: hist.scanDecision === 'BLOCK_ALREADY_PASSED' ? 'BLOCK_ALREADY_PASSED' : 'BLOCK_NOT_REWORK',
+          title: hist.decisionTitle,
+          message: hist.decisionMessage,
+        });
+        playTone(hist.scanDecision === 'BLOCK_ALREADY_PASSED' ? 'pass' : 'fail');
+        setAutoResetCountdown(4);
+        return;
       }
 
-      const scanner = new Html5QrcodeScanner(
-        'qr-reader',
-        { 
-          fps: 10, 
-          qrbox: { width: 250, height: 250 },
-          formatsToSupport: [ Html5QrcodeSupportedFormats.DATA_MATRIX, Html5QrcodeSupportedFormats.QR_CODE ],
-          videoConstraints: { facingMode: "environment" }
-        },
-        false
-      );
-      
-      scanner.render((decodedText) => {
-        if (!decodedText || decodedText.trim() === '') return;
-        console.log("Scanned QR:", decodedText);
-        
-        scanner.clear().then(() => {
-          setPartId(decodedText);
-          setStage('INSPECTING');
-          setCheckpoints([...INITIAL_CHECKPOINTS]);
-          setActiveCheckIndex(0);
-        }).catch(e => console.error("Error clearing scanner", e));
-      }, (err) => {
-        // Ignore scan errors as it scans constantly
+      if (hist.scanDecision === 'ALLOW_REWORK_RESCAN') {
+        setStageMessage({
+          type: 'warn',
+          text: hist.decisionMessage,
+        });
+      }
+    } catch {
+      setPartHistory(null);
+    }
+
+    passDwellRef.current.startedAt = null;
+    failDwellRef.current.startedAt = null;
+    stepCooldownUntilRef.current = Date.now() + 700;
+    setLockProgress(0);
+    setLockTone('idle');
+    setAutoResetCountdown(null);
+    setActiveSerial(clean);
+    setDataMatrix(clean);
+    setCompletedSummary(null);
+    setCheckpoints(SABRE_CHECKPOINTS.map((spec) => ({ spec, status: 'PENDING' })));
+    setActiveIndex(0);
+    playTone('start');
+  }, [dataMatrix]);
+
+  const buildPayloadCheckpoints = (list: EvaluatedCheckpoint[]) => {
+    const rows: {
+      id: string;
+      name: string;
+      balloon: string;
+      expectedClass: string;
+      aiClass: string;
+      aiConfidence: number;
+      result: 'PASS' | 'FAIL';
+      defectType: string | null;
+    }[] = [];
+
+    for (const item of list) {
+      if (item.status === 'PENDING') continue;
+      rows.push({
+        id: item.spec.id,
+        name: item.spec.name,
+        balloon: item.spec.balloon,
+        expectedClass: item.spec.expectedClass,
+        aiClass: item.aiClass || 'unknown',
+        aiConfidence: item.aiConfidence ?? 0,
+        result: item.status === 'PASSED' ? 'PASS' : 'FAIL',
+        defectType: item.defectType || null,
       });
 
-      return () => {
-        scanner.clear().catch(e => console.error('Failed to clear scanner', e));
-      };
+      if (item.spec.infersCheckpoints && item.status === 'PASSED') {
+        for (const inferred of item.spec.infersCheckpoints) {
+          rows.push({
+            id: inferred.id,
+            name: inferred.name,
+            balloon: inferred.balloon,
+            expectedClass: item.spec.expectedClass,
+            aiClass: 'inferred_from_M6_3',
+            aiConfidence: item.aiConfidence ?? 1,
+            result: 'PASS',
+            defectType: null,
+          });
+        }
+      }
     }
-  }, [stage]);
-
-  // Fallback for testing without a printed QR code
-  const handleSimulateScan = () => {
-    setPartId('TURBINE-HSG-6443124');
-    setStage('INSPECTING');
-    setCheckpoints([...INITIAL_CHECKPOINTS]);
-    setActiveCheckIndex(0);
+    return rows;
   };
 
-  const handleVerifyCurrentPoint = () => {
-    if (activeCheckIndex >= checkpoints.length) return;
+  const handleVerifyCheckpoint = useCallback(async (forceManualFail = false) => {
+    if (activeLock || !activeSerial || isCapturingRef.current || activeIndex >= checkpoints.length) return;
 
-    // Set checking state
-    const newCheckpoints = [...checkpoints];
-    newCheckpoints[activeCheckIndex].status = 'CHECKING';
-    setCheckpoints(newCheckpoints);
+    const currentSpec = checkpoints[activeIndex].spec;
+    setIsCapturing(true);
+    isCapturingRef.current = true;
+    passDwellRef.current.startedAt = null;
+    failDwellRef.current.startedAt = null;
+    setLockProgress(0);
+    setStageMessage(null);
 
-    // Simulate OpenCV vision processing delay
-    setTimeout(() => {
-      const updated = [...newCheckpoints];
-      updated[activeCheckIndex].status = 'PASSED';
+    try {
+      if (!engineOnline || !live?.camera.connected) {
+        throw new Error('Optical camera is not connected. Start vision_engine.py with mvBlueFOX.');
+      }
+
+      // 3-Layer Anti-Spoof Part Verification Gate (no image capture/storage)
+      const wrongPartClass = live.is_wrong_part || live.class_name === 'wrong_part';
+      const fingerprintFail = live.part_identity?.enabled && !live.part_identity?.is_verified;
+      if (!forceManualFail && (wrongPartClass || fingerprintFail)) {
+        setStageMessage({
+          type: 'error',
+          text: `Anti-Spoof Block: Detected "${live.class_name}" (Part similarity ${Math.round(
+            (live.part_identity?.similarity ?? 0) * 100
+          )}%). Present genuine Sabre Turbine Housing.`,
+        });
+        return;
+      }
+
+      const aiClass: string = forceManualFail ? currentSpec.missingClass : live.class_name;
+      const aiConf: number = forceManualFail ? 0.99 : live.confidence;
+      const passed =
+        !forceManualFail &&
+        (aiClass === currentSpec.expectedClass ||
+          (currentSpec.expectedClass === 'thread_present' && aiClass === 'threaded') ||
+          (currentSpec.expectedClass === 'hole_present' && aiClass === 'plain'));
+
+      const defectType = passed
+        ? null
+        : currentSpec.expectedClass === 'thread_present'
+        ? 'MISSING_INTERNAL_THREAD'
+        : 'MISSING_HOLSET_HOLE';
+
+      const updated = checkpoints.map((item, idx) =>
+        idx === activeIndex
+          ? {
+              ...item,
+              status: passed ? ('PASSED' as const) : ('FAILED' as const),
+              aiClass,
+              aiConfidence: aiConf,
+              defectType,
+            }
+          : item
+      );
       setCheckpoints(updated);
 
-      if (activeCheckIndex < checkpoints.length - 1) {
-        setActiveCheckIndex(activeCheckIndex + 1);
+      if (!passed) {
+        playTone('fail');
+        const res = await submitVisionResult({
+          partId: 'SABRE-TURBINE-HOUSING',
+          dataMatrix: activeSerial,
+          overallResult: 'FAIL',
+          inspectionMethod: autonomous ? 'AI_AUTONOMOUS_MVBLUEFOX' : 'AI_OPTICAL_MVBLUEFOX',
+          inspectedAt: new Date().toISOString(),
+          defectsFound: 1,
+          operatorId: shiftSession?.userId || currentUser?.id,
+          operatorName: shiftSession?.operatorName || currentUser?.fullName,
+          operatorNfcUid: shiftSession?.nfcUid,
+          shiftName: shiftSession?.shiftName || currentShift,
+          cameraStation: STATION_NAME,
+          partSimilarity: live.part_identity?.similarity,
+          checkpoints: buildPayloadCheckpoints(updated),
+        });
+        setActiveLock(res.escalation || null);
+        setCompletedSummary({
+          serial: activeSerial,
+          result: 'FAIL',
+          scanAttempt: res.scanAttempt || 1,
+          isRepeatNc: Boolean(res.isRepeatNc),
+          priorNcCode: res.priorNcCode,
+        });
+        await refreshMesState();
+      } else if (activeIndex < checkpoints.length - 1) {
+        playTone('pass');
+        stepCooldownUntilRef.current = Date.now() + STEP_TRANSITION_COOLDOWN_MS;
+        setActiveIndex(activeIndex + 1);
+        setStageMessage({
+          type: 'pass',
+          text:
+            currentSpec.id === 'THD_M6_3'
+              ? `Auto-Verified M6 Thread #3 (${Math.round(aiConf * 100)}%) — M6 #1 & #2 passed by inference. Move to next hole.`
+              : `Auto-Verified ${currentSpec.shortName} (${Math.round(aiConf * 100)}%). Move to next checkpoint.`,
+        });
       } else {
-        setTimeout(() => setStage('COMPLETED'), 1000);
+        playTone('complete');
+        const res = await submitVisionResult({
+          partId: 'SABRE-TURBINE-HOUSING',
+          dataMatrix: activeSerial,
+          overallResult: 'PASS',
+          inspectionMethod: autonomous ? 'AI_AUTONOMOUS_MVBLUEFOX' : 'AI_OPTICAL_MVBLUEFOX',
+          inspectedAt: new Date().toISOString(),
+          defectsFound: 0,
+          operatorId: shiftSession?.userId || currentUser?.id,
+          operatorName: shiftSession?.operatorName || currentUser?.fullName,
+          operatorNfcUid: shiftSession?.nfcUid,
+          shiftName: shiftSession?.shiftName || currentShift,
+          cameraStation: STATION_NAME,
+          partSimilarity: live.part_identity?.similarity,
+          checkpoints: buildPayloadCheckpoints(updated),
+        });
+        lastCompletedSerialRef.current = { serial: activeSerial, at: Date.now() };
+        setCompletedSummary({
+          serial: activeSerial,
+          result: 'PASS',
+          scanAttempt: res.scanAttempt || 1,
+          isRepeatNc: Boolean(res.isRepeatNc),
+          priorNcCode: res.priorNcCode,
+        });
+        setStageMessage({
+          type: 'pass',
+          text: `Sabre Turbine Housing ${activeSerial} passed all 6 operational checks and saved to PostgreSQL.`,
+        });
+        if (autonomous) {
+          setAutoResetCountdown(3);
+        }
       }
-    }, 1500);
+    } catch (err: any) {
+      const msg = err?.response?.data?.error || err?.message || 'Inspection capture failed.';
+      setStageMessage({ type: 'error', text: msg });
+      await refreshMesState();
+    } finally {
+      setIsCapturing(false);
+      isCapturingRef.current = false;
+    }
+  }, [activeLock, activeSerial, activeIndex, checkpoints, engineOnline, live, autonomous, shiftSession, currentUser, currentShift, refreshMesState]);
+
+  // Auto-reset 3s countdown after PASS in Autonomous Mode so the next part starts hands-free!
+  useEffect(() => {
+    if (autoResetCountdown === null) return;
+    if (autoResetCountdown <= 0) {
+      handleResetPart();
+      return;
+    }
+    const t = setTimeout(() => setAutoResetCountdown((c) => (c !== null ? c - 1 : null)), 1000);
+    return () => clearTimeout(t);
+  }, [autoResetCountdown, handleResetPart]);
+
+  // Continuous Optical Poll + Autonomous Zero-Click AI Decision Loop
+  useEffect(() => {
+    let active = true;
+    const poll = async () => {
+      try {
+        const data = await fetchOpticalLive(engineUrl);
+        if (!active) return;
+        setLive(data);
+        setEngineOnline(true);
+        setCamSource((prev) => (showCameraSettings ? prev : data.camera.source));
+        setAutoExp((prev) => (showCameraSettings ? prev : data.camera.auto_exposure));
+        setExposureUs((prev) => (showCameraSettings ? prev : data.camera.exposure_us));
+        setAutoWb((prev) => (showCameraSettings ? prev : data.camera.auto_wb));
+        setCropSize((prev) => (showCameraSettings ? prev : data.camera.crop_box_size));
+
+        // 1. ZERO-CLICK AUTO-START FROM 2D DATA MATRIX / QR CODE
+        if (autonomous && !activeSerial && !activeLock && !completedSummary) {
+          const detectedDm = data.data_matrix?.trim().toUpperCase();
+          if (detectedDm) {
+            const recentlyDone =
+              lastCompletedSerialRef.current.serial === detectedDm &&
+              Date.now() - lastCompletedSerialRef.current.at < 6000;
+            if (!recentlyDone) {
+              handleStartPart(detectedDm);
+              return;
+            }
+          }
+          setLockProgress(0);
+          setLockTone('idle');
+          setLockHint('PRESENT 2D DATA MATRIX TO START');
+          return;
+        }
+
+        // 2. ZERO-CLICK AUTONOMOUS CHECKPOINT STABILITY LOCK-ON
+        if (autonomous && activeSerial && !activeLock && !completedSummary && !isCapturingRef.current) {
+          const cp = checkpoints[activeIndex]?.spec;
+          if (!cp) return;
+
+          const now = Date.now();
+          if (now < stepCooldownUntilRef.current) {
+            setLockProgress(0);
+            setLockTone('idle');
+            setLockHint(`ALIGN ${cp.shortName.toUpperCase()}`);
+            return;
+          }
+
+          const wrongPart =
+            data.is_wrong_part ||
+            data.class_name === 'wrong_part' ||
+            (data.part_identity?.enabled && !data.part_identity?.is_verified);
+
+          if (wrongPart) {
+            passDwellRef.current.startedAt = null;
+            failDwellRef.current.startedAt = null;
+            setLockProgress(0);
+            setLockTone('fail');
+            setLockHint('WRONG PART BLOCKED — HOLD SABRE HOUSING');
+            return;
+          }
+
+          const matchesPass =
+            (data.class_name === cp.expectedClass ||
+              (cp.expectedClass === 'thread_present' && data.class_name === 'threaded') ||
+              (cp.expectedClass === 'hole_present' && data.class_name === 'plain')) &&
+            data.confidence >= PASS_CONF_THRESHOLD;
+
+          const matchesFail =
+            data.class_name === cp.missingClass && data.confidence >= FAIL_CONF_THRESHOLD;
+
+          if (matchesPass) {
+            failDwellRef.current.startedAt = null;
+            if (!passDwellRef.current.startedAt) passDwellRef.current.startedAt = now;
+            const elapsed = now - passDwellRef.current.startedAt;
+            const prog = Math.min(1, elapsed / PASS_HOLD_MS);
+            setLockTone('pass');
+            setLockProgress(prog);
+            setLockHint(`AUTO-LOCKING PASS · ${Math.round(prog * 100)}%`);
+            if (prog >= 1) {
+              handleVerifyCheckpoint(false);
+            }
+          } else if (matchesFail) {
+            passDwellRef.current.startedAt = null;
+            if (!failDwellRef.current.startedAt) failDwellRef.current.startedAt = now;
+            const elapsed = now - failDwellRef.current.startedAt;
+            const prog = Math.min(1, elapsed / FAIL_HOLD_MS);
+            setLockTone('fail');
+            setLockProgress(prog);
+            setLockHint(`DEFECT DETECTED — CONFIRMING NC · ${Math.round(prog * 100)}%`);
+            if (prog >= 1) {
+              handleVerifyCheckpoint(false);
+            }
+          } else {
+            passDwellRef.current.startedAt = null;
+            failDwellRef.current.startedAt = null;
+            setLockTone('idle');
+            setLockProgress(0);
+            setLockHint(`SCANNING · HOLD ${cp.shortName.toUpperCase()} STEADY`);
+          }
+        }
+      } catch {
+        if (active) setEngineOnline(false);
+      }
+    };
+    poll();
+    const t = setInterval(poll, 220);
+    return () => {
+      active = false;
+      clearInterval(t);
+    };
+  }, [
+    engineUrl,
+    showCameraSettings,
+    autonomous,
+    activeSerial,
+    activeLock,
+    completedSummary,
+    checkpoints,
+    activeIndex,
+    handleStartPart,
+    handleVerifyCheckpoint,
+  ]);
+
+  const handleNfcTapSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!nfcInput.trim()) return;
+    setNfcLoading(true);
+    setNfcError(null);
+    try {
+      const session = await tapInWorkerNfc({
+        nfcUid: nfcInput.trim(),
+        shiftName: currentShift,
+        stationName: STATION_NAME,
+      });
+      setShiftSession(session);
+      setNfcInput('');
+      setShowNfcModal(false);
+    } catch (err: any) {
+      setNfcError(err?.response?.data?.error || 'Could not authenticate NFC badge.');
+    } finally {
+      setNfcLoading(false);
+    }
   };
 
+  const handleSignOutShift = async () => {
+    await signOutNfcSession(STATION_NAME);
+    setShiftSession(null);
+  };
+
+  const handleClearLock = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!activeLock) return;
+    setClearingLock(true);
+    setClearError(null);
+    try {
+      await clearVisionNc(activeLock.id, {
+        nfcUid: clearNfcUid.trim() || undefined,
+        authorityPin: clearPin.trim() || undefined,
+        disposition: clearDisposition,
+        remarks: clearRemarks.trim(),
+      });
+      setActiveLock(null);
+      setClearNfcUid('');
+      setClearPin('');
+      setClearRemarks('');
+      handleResetPart();
+      await refreshMesState();
+    } catch (err: any) {
+      setClearError(err?.response?.data?.error || 'Authorization rejected. Requires Supervisor or Admin clearance.');
+    } finally {
+      setClearingLock(false);
+    }
+  };
+
+  const handleApplyCameraConfig = async () => {
+    setSavingCam(true);
+    try {
+      const cleanUrl = setCameraEngineUrl(engineInput);
+      setEngineUrl(cleanUrl);
+      await updateOpticalCameraConfig(
+        {
+          source: camSource,
+          auto_exposure: autoExp,
+          exposure_us: exposureUs,
+          auto_wb: autoWb,
+          crop_box_size: cropSize,
+        },
+        cleanUrl
+      );
+      setShowCameraSettings(false);
+    } catch {
+      // Engine may be offline while updating URL
+    } finally {
+      setSavingCam(false);
+    }
+  };
+
+  const activeCheckpoint = checkpoints[activeIndex];
+  const isLoggedInAuthority = currentUser?.role === 'ADMIN' || currentUser?.role === 'SUPERVISOR';
+
   return (
-    <div style={{ padding: 32, maxWidth: 1200, margin: '0 auto' }}>
-      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 32 }}>
-        <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
-          <div style={{ width: 48, height: 48, background: 'var(--copper-bronze)', borderRadius: 12, display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
-            <ScanBarcode size={24} color="white" />
+    <div style={{ maxWidth: 1380, margin: '0 auto', display: 'flex', flexDirection: 'column', gap: 20 }}>
+      {/* Top Minimalist Instrument Header */}
+      <div
+        className="card"
+        style={{
+          padding: '16px 22px',
+          display: 'flex',
+          alignItems: 'center',
+          justifyContent: 'space-between',
+          flexWrap: 'wrap',
+          gap: 16,
+          border: '1px solid var(--silk)',
+        }}
+      >
+        <div style={{ display: 'flex', alignItems: 'center', gap: 14 }}>
+          <div
+            style={{
+              width: 42,
+              height: 42,
+              borderRadius: 10,
+              background: 'linear-gradient(135deg, var(--copper-bronze), var(--copper-dark))',
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'center',
+              color: 'white',
+            }}
+          >
+            <ScanBarcode size={20} strokeWidth={1.75} />
           </div>
           <div>
-            <h1 style={{ fontSize: 24, fontWeight: 700, color: 'var(--charcoal)', margin: 0 }}>Auto-Vision Inspection</h1>
-            <p style={{ fontSize: 14, color: 'var(--slate)', margin: '4px 0 0 0' }}>AI-assisted geometry validation</p>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
+              <h2 style={{ fontSize: 18, fontWeight: 600, color: 'var(--charcoal)', letterSpacing: '-0.02em', margin: 0 }}>
+                Sabre Optical Inspection
+              </h2>
+              {/* Autonomous vs Manual Pill Switcher */}
+              <div
+                style={{
+                  display: 'inline-flex',
+                  background: 'var(--linen)',
+                  padding: 3,
+                  borderRadius: 999,
+                  border: '1px solid var(--silk)',
+                  gap: 2,
+                }}
+              >
+                <button
+                  onClick={() => setAutonomous(true)}
+                  style={{
+                    padding: '3px 10px',
+                    borderRadius: 999,
+                    border: 'none',
+                    cursor: 'pointer',
+                    fontSize: 11,
+                    fontWeight: 600,
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    gap: 4,
+                    background: autonomous ? 'var(--status-completed)' : 'transparent',
+                    color: autonomous ? 'white' : 'var(--slate)',
+                  }}
+                >
+                  <Zap size={11} /> Autonomous
+                </button>
+                <button
+                  onClick={() => {
+                    setAutonomous(false);
+                    setLockProgress(0);
+                    setLockTone('idle');
+                  }}
+                  style={{
+                    padding: '3px 10px',
+                    borderRadius: 999,
+                    border: 'none',
+                    cursor: 'pointer',
+                    fontSize: 11,
+                    fontWeight: 600,
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    gap: 4,
+                    background: !autonomous ? 'var(--charcoal)' : 'transparent',
+                    color: !autonomous ? 'white' : 'var(--slate)',
+                  }}
+                >
+                  <Hand size={11} /> Manual
+                </button>
+              </div>
+            </div>
+            <p style={{ fontSize: 12, color: 'var(--ash)', margin: '2px 0 0' }}>
+              {autonomous
+                ? 'Zero-Click Hands-Free AI · Auto-Starts on 2D Data Matrix · Auto-Verifies All Checkpoints'
+                : 'Manual Step Mode · mvBlueFOX Precision Metrology'}
+            </p>
           </div>
         </div>
 
-        <div style={{ display: 'flex', gap: 12 }}>
-          {!isScannerRunning ? (
-            <button className="btn btn-primary" onClick={handleStartScanner} style={{ display: 'flex', alignItems: 'center', gap: 8, padding: '8px 16px', background: 'var(--copper-bronze)', border: 'none' }}>
-              <Play size={18} /> Start External AI Scanner
-            </button>
+        {/* Right Controls: NFC Shift Operator + Studio Links */}
+        <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
+          {shiftSession ? (
+            <div
+              style={{
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: 10,
+                padding: '6px 12px',
+                borderRadius: 10,
+                background: 'var(--bone-white)',
+                border: '1px solid var(--stone)',
+              }}
+            >
+              <UserCheck size={15} color="var(--status-completed)" />
+              <div style={{ lineHeight: 1.25 }}>
+                <div style={{ fontSize: 12, fontWeight: 600, color: 'var(--charcoal)' }}>
+                  {shiftSession.operatorName}
+                </div>
+                <div className="font-mono" style={{ fontSize: 10, color: 'var(--ash)' }}>
+                  {shiftSession.shiftName} · NFC {shiftSession.nfcUid}
+                </div>
+              </div>
+              <button
+                onClick={() => setShowNfcModal(true)}
+                style={{
+                  background: 'none',
+                  border: 'none',
+                  color: 'var(--copper-bronze)',
+                  fontSize: 11,
+                  fontWeight: 600,
+                  cursor: 'pointer',
+                  padding: '2px 6px',
+                }}
+              >
+                Switch
+              </button>
+              <button
+                onClick={handleSignOutShift}
+                title="End Shift Session"
+                style={{ background: 'none', border: 'none', color: 'var(--ash)', cursor: 'pointer', padding: 2 }}
+              >
+                <LogOut size={13} />
+              </button>
+            </div>
           ) : (
-            <button className="btn btn-secondary" onClick={handleStopScanner} style={{ display: 'flex', alignItems: 'center', gap: 8, padding: '8px 16px', color: 'var(--status-rejected)', borderColor: 'var(--status-rejected)' }}>
-              <Square size={18} /> Stop AI Scanner
+            <button
+              className="btn btn-secondary"
+              onClick={() => setShowNfcModal(true)}
+              style={{ minHeight: 38, padding: '0 14px', gap: 8, fontSize: 13 }}
+            >
+              <Nfc size={15} color="var(--copper-bronze)" />
+              Tap Worker NFC Badge
             </button>
           )}
+
+          <button
+            className="btn btn-secondary"
+            onClick={() => setShowCameraSettings((v) => !v)}
+            style={{ minHeight: 38, padding: '0 12px', gap: 6, fontSize: 12 }}
+          >
+            <Sliders size={14} /> Optics
+          </button>
+
+          <Link
+            to="/pqc/vision-studio"
+            className="btn btn-secondary"
+            style={{ minHeight: 38, padding: '0 12px', gap: 6, fontSize: 12, textDecoration: 'none' }}
+          >
+            <Cpu size={14} color="var(--copper-bronze)" /> Model Studio
+          </Link>
+
+          <Link
+            to="/pqc/vision-results"
+            className="btn btn-secondary"
+            style={{ minHeight: 38, padding: '0 12px', gap: 6, fontSize: 12, textDecoration: 'none' }}
+          >
+            <History size={14} /> NC & Reports
+          </Link>
         </div>
       </div>
 
-      {stage === 'SCANNING' && (
-        <div className="card" style={{ padding: 48, textAlign: 'center' }}>
-          <div style={{ width: 80, height: 80, background: 'var(--bone-white)', borderRadius: '50%', display: 'flex', alignItems: 'center', justifyContent: 'center', margin: '0 auto 24px auto', border: '2px dashed var(--ash)' }}>
-            <ScanBarcode size={40} color="var(--copper-bronze)" />
+      {/* Collapsible Camera & Optical Engine Calibration Drawer */}
+      {showCameraSettings && (
+        <div className="card" style={{ padding: 20, border: '1px solid var(--stone)', background: 'var(--bone-white)' }}>
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 14 }}>
+            <div style={{ fontSize: 13, fontWeight: 600, color: 'var(--charcoal)' }}>
+              Optical Engine & mvBlueFOX Calibration
+            </div>
+            <button onClick={() => setShowCameraSettings(false)} style={{ background: 'none', border: 'none', cursor: 'pointer', color: 'var(--ash)' }}>
+              <X size={16} />
+            </button>
           </div>
-          <h2 style={{ fontSize: 20, fontWeight: 600, color: 'var(--charcoal)', marginBottom: 12 }}>Scan Part QR Code</h2>
-          <p style={{ fontSize: 14, color: 'var(--ash)', maxWidth: 400, margin: '0 auto 32px auto' }}>
-            Please present the physical part's traveler 2D Data Matrix or QR code to load the 3D inspection profile.
-          </p>
-          
-          <div id="qr-reader" style={{ width: '100%', maxWidth: '100%', minHeight: 300, margin: '0 auto 24px auto', overflow: 'hidden' }}></div>
-          
-          <button className="btn btn-secondary" onClick={handleSimulateScan} style={{ padding: '8px 16px', fontSize: 14 }}>
-            Skip Scan (Testing)
-          </button>
-        </div>
-      )}
-
-      {stage === 'INSPECTING' && (
-        <div style={{ display: 'flex', flexDirection: 'column', gap: 32 }}>
-          
-          {/* Camera Feed */}
-          <div className="card" style={{ padding: 24, display: 'flex', flexDirection: 'column' }}>
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 16 }}>
-              <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-                <Camera size={18} color="var(--charcoal)" />
-                <h3 style={{ fontSize: 16, fontWeight: 600, margin: 0 }}>Live Camera Feed</h3>
-              </div>
-              <span className="badge badge-in-progress">Analyzing...</span>
+          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(190px, 1fr))', gap: 14, alignItems: 'end' }}>
+            <div>
+              <label style={{ display: 'block', fontSize: 11, color: 'var(--ash)', marginBottom: 4 }}>Python Vision Engine URL</label>
+              <input className="input input-mono" value={engineInput} onChange={(e) => setEngineInput(e.target.value)} style={{ minHeight: 36 }} />
             </div>
-            
-            <div style={{ flex: 1, background: '#000', borderRadius: 8, overflow: 'hidden', position: 'relative', display: 'flex', alignItems: 'center', justifyContent: 'center', minHeight: 600 }}>
-              <Webcam
-                ref={webcamRef}
-                audio={false}
-                screenshotFormat="image/jpeg"
-                videoConstraints={{ facingMode: 'environment' }}
-                style={{ width: '100%', height: '100%', objectFit: 'cover' }}
+            <div>
+              <label style={{ display: 'block', fontSize: 11, color: 'var(--ash)', marginBottom: 4 }}>Camera Source</label>
+              <select className="input input-mono" value={camSource} onChange={(e) => setCamSource(e.target.value)} style={{ minHeight: 36 }}>
+                <option value="bluefox:0">mvBlueFOX #0 (Primary)</option>
+                <option value="bluefox:1">mvBlueFOX #1 (Cam 2)</option>
+                <option value="0">USB Camera #0</option>
+                <option value="1">USB Camera #1</option>
+              </select>
+            </div>
+            <div>
+              <label style={{ display: 'block', fontSize: 11, color: 'var(--ash)', marginBottom: 4 }}>
+                ROI Reticle Size ({cropSize}px)
+              </label>
+              <input
+                type="range"
+                min={240}
+                max={1800}
+                step={40}
+                value={cropSize}
+                onChange={(e) => setCropSize(Number(e.target.value))}
+                style={{ width: '100%', accentColor: 'var(--copper-bronze)' }}
               />
-              
-              {/* Target Reticle Overlay */}
-              <div style={{ position: 'absolute', top: '50%', left: '50%', transform: 'translate(-50%, -50%)', width: 200, height: 200, border: '2px solid rgba(0, 255, 0, 0.7)', borderRadius: '50%', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
-                <Target size={60} color="rgba(0, 255, 0, 0.5)" />
-              </div>
-              
-              {/* Instructions Overlay */}
-              <div style={{ position: 'absolute', bottom: 32, left: 0, right: 0, textAlign: 'center' }}>
-                <div style={{ display: 'inline-block', background: 'rgba(0,0,0,0.7)', color: 'white', padding: '12px 24px', borderRadius: 30, fontSize: 14, fontWeight: 500 }}>
-                  Align the {checkpoints[activeCheckIndex]?.name} within the reticle
-                </div>
-              </div>
             </div>
-            
-            <div style={{ marginTop: 24, display: 'flex', justifyContent: 'center' }}>
-              <button 
-                className="btn btn-primary" 
-                onClick={handleVerifyCurrentPoint}
-                disabled={checkpoints[activeCheckIndex]?.status === 'CHECKING'}
-                style={{ padding: '12px 32px', fontSize: 16, borderRadius: 30 }}
-              >
-                {checkpoints[activeCheckIndex]?.status === 'CHECKING' ? 'Processing Image...' : 'Verify Feature'}
+            <div>
+              <label style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 12, color: 'var(--charcoal)', cursor: 'pointer', marginBottom: 6 }}>
+                <input type="checkbox" checked={autoExp} onChange={(e) => setAutoExp(e.target.checked)} />
+                Auto Exposure
+              </label>
+              {!autoExp && (
+                <input
+                  type="range"
+                  min={5000}
+                  max={250000}
+                  step={5000}
+                  value={exposureUs}
+                  onChange={(e) => setExposureUs(Number(e.target.value))}
+                  style={{ width: '100%', accentColor: 'var(--copper-bronze)' }}
+                />
+              )}
+              <label style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 12, color: 'var(--charcoal)', cursor: 'pointer' }}>
+                <input type="checkbox" checked={autoWb} onChange={(e) => setAutoWb(e.target.checked)} />
+                True-Color White Balance
+              </label>
+            </div>
+            <div style={{ display: 'flex', justifyContent: 'flex-end' }}>
+              <button className="btn btn-primary" onClick={handleApplyCameraConfig} disabled={savingCam} style={{ minHeight: 36, width: '100%' }}>
+                {savingCam ? 'Applying...' : 'Apply Settings'}
               </button>
             </div>
           </div>
+        </div>
+      )}
 
-          {/* Checklist */}
-          <div className="card" style={{ padding: 24, width: '100%' }}>
-            <h3 style={{ fontSize: 16, fontWeight: 600, color: 'var(--charcoal)', marginBottom: 24, borderBottom: '1px solid var(--silk)', paddingBottom: 16 }}>Inspection Sequence</h3>
-            
-            <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
-              {checkpoints.map((cp, idx) => {
-                const isActive = idx === activeCheckIndex;
-                const isPassed = cp.status === 'PASSED';
-                const isChecking = cp.status === 'CHECKING';
-                
-                return (
-                  <div key={cp.id} style={{ 
-                    display: 'flex', 
-                    gap: 16, 
-                    padding: 16, 
+      {/* HARD NC LINE-STOP CONTAINMENT INTERLOCK (Persisted in PostgreSQL — Blocks All Inspection) */}
+      {activeLock && (
+        <div
+          className="card"
+          style={{
+            padding: 24,
+            background: '#FDF7F7',
+            border: '1.5px solid var(--status-rejected)',
+            boxShadow: '0 12px 32px rgba(139, 58, 58, 0.14)',
+          }}
+        >
+          <div style={{ display: 'grid', gridTemplateColumns: '1fr', gap: 24, alignItems: 'start' }}>
+            <div>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 10, marginBottom: 10 }}>
+                <span
+                  style={{
+                    width: 32,
+                    height: 32,
                     borderRadius: 8,
-                    background: isActive ? 'var(--bone-white)' : 'transparent',
-                    border: isActive ? '1px solid var(--copper-bronze)' : '1px solid var(--silk)',
-                    opacity: (!isActive && !isPassed) ? 0.6 : 1
-                  }}>
-                    <div style={{ marginTop: 2 }}>
-                      {isPassed ? (
-                        <CheckCircle2 size={20} color="var(--status-approved)" />
-                      ) : isActive ? (
-                        isChecking ? <div className="spinner" style={{ width: 16, height: 16, borderWidth: 2 }} /> : <Target size={20} color="var(--copper-bronze)" />
-                      ) : (
-                        <Circle size={20} color="var(--ash)" />
-                      )}
+                    background: 'var(--status-rejected)',
+                    color: 'white',
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                  }}
+                >
+                  <Lock size={16} />
+                </span>
+                <div>
+                  <div className="font-mono" style={{ fontSize: 11, fontWeight: 700, color: 'var(--status-rejected)', letterSpacing: '0.08em' }}>
+                    INSPECTION HALTED · HIGHER AUTHORITY CLEARANCE REQUIRED
+                  </div>
+                  <h3 style={{ fontSize: 18, fontWeight: 700, color: 'var(--charcoal)', margin: 0 }}>
+                    {activeLock.ncCode} — {activeLock.missingOperationName}
+                  </h3>
+                </div>
+              </div>
+
+              <div
+                style={{
+                  display: 'grid',
+                  gridTemplateColumns: 'repeat(auto-fit, minmax(150px, 1fr))',
+                  gap: 10,
+                  padding: 12,
+                  borderRadius: 8,
+                  background: 'white',
+                  border: '1px solid rgba(139, 58, 58, 0.2)',
+                  marginBottom: 16,
+                  fontSize: 12,
+                }}
+              >
+                <div>
+                  <span style={{ color: 'var(--ash)', display: 'block', fontSize: 10, textTransform: 'uppercase' }}>Data Matrix</span>
+                  <strong className="font-mono" style={{ color: 'var(--charcoal)' }}>{activeLock.dataMatrix}</strong>
+                </div>
+                <div>
+                  <span style={{ color: 'var(--ash)', display: 'block', fontSize: 10, textTransform: 'uppercase' }}>Defect / AI</span>
+                  <strong className="font-mono" style={{ color: 'var(--status-rejected)' }}>
+                    {activeLock.aiClass || activeLock.defectType} ({Math.round((activeLock.aiConfidence || 0) * 100)}%)
+                  </strong>
+                </div>
+                <div>
+                  <span style={{ color: 'var(--ash)', display: 'block', fontSize: 10, textTransform: 'uppercase' }}>Operator & Shift</span>
+                  <strong style={{ color: 'var(--charcoal)' }}>
+                    {activeLock.operatorName || 'Unassigned'} · {activeLock.shiftName || '-'}
+                  </strong>
+                </div>
+                <div>
+                  <span style={{ color: 'var(--ash)', display: 'block', fontSize: 10, textTransform: 'uppercase' }}>Escalated At</span>
+                  <strong className="font-mono" style={{ color: 'var(--charcoal)' }}>
+                    {new Date(activeLock.escalatedAt).toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit', second: '2-digit' })}
+                  </strong>
+                </div>
+              </div>
+
+              <form onSubmit={handleClearLock} style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(170px, 1fr))', gap: 10 }}>
+                  <div>
+                    <label style={{ display: 'block', fontSize: 11, fontWeight: 500, color: 'var(--slate)', marginBottom: 4 }}>
+                      Supervisor NFC Badge Tap
+                    </label>
+                    <input
+                      className="input input-mono"
+                      placeholder="Tap Supervisor NFC..."
+                      value={clearNfcUid}
+                      onChange={(e) => setClearNfcUid(e.target.value)}
+                      style={{ minHeight: 38 }}
+                    />
+                  </div>
+                  <div>
+                    <label style={{ display: 'block', fontSize: 11, fontWeight: 500, color: 'var(--slate)', marginBottom: 4 }}>
+                      Or Authority PIN
+                    </label>
+                    <input
+                      type="password"
+                      className="input input-mono"
+                      placeholder={isLoggedInAuthority ? 'Optional (Signed in as Authority)' : 'Enter Authority PIN'}
+                      value={clearPin}
+                      onChange={(e) => setClearPin(e.target.value)}
+                      style={{ minHeight: 38 }}
+                    />
+                  </div>
+                  <div>
+                    <label style={{ display: 'block', fontSize: 11, fontWeight: 500, color: 'var(--slate)', marginBottom: 4 }}>
+                      Part Disposition
+                    </label>
+                    <select className="input" value={clearDisposition} onChange={(e) => setClearDisposition(e.target.value)} style={{ minHeight: 38 }}>
+                      <option value="QUARANTINED">Quarantined (Red Bin)</option>
+                      <option value="REWORK">Sent for Rework / Re-Tapping</option>
+                      <option value="SCRAP">Scrapped</option>
+                      <option value="FALSE_ALARM_OVERRIDE">Verified OK (False Alarm Override)</option>
+                    </select>
+                  </div>
+                </div>
+
+                <div style={{ display: 'flex', gap: 10, alignItems: 'center', flexWrap: 'wrap' }}>
+                  <input
+                    className="input"
+                    placeholder="Corrective action / supervisor remarks (required for audit trail)..."
+                    value={clearRemarks}
+                    onChange={(e) => setClearRemarks(e.target.value)}
+                    required
+                    style={{ flex: 1, minHeight: 38, minWidth: 240 }}
+                  />
+                  <button
+                    type="submit"
+                    className="btn"
+                    disabled={clearingLock}
+                    style={{
+                      minHeight: 38,
+                      background: 'var(--status-rejected)',
+                      color: 'white',
+                      gap: 8,
+                      padding: '0 18px',
+                    }}
+                  >
+                    <Unlock size={15} />
+                    {clearingLock ? 'Authorizing...' : 'Clear Lock & Resume Line'}
+                  </button>
+                </div>
+
+                {clearError && (
+                  <div style={{ fontSize: 12, color: 'var(--status-rejected)', fontWeight: 500 }}>{clearError}</div>
+                )}
+              </form>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Main Precision 2-Column Workspace */}
+      <div
+        className="grid-2-cols-tablet"
+        style={{
+          display: 'grid',
+          gridTemplateColumns: '1.45fr 1fr',
+          gap: 20,
+          alignItems: 'start',
+          opacity: activeLock ? 0.52 : 1,
+          pointerEvents: activeLock ? 'none' : 'auto',
+          transition: 'opacity 0.2s ease',
+        }}
+      >
+        {/* LEFT: Leica-Style Optical Viewport with Autonomous Lock-On Ring */}
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
+          <OpticalViewfinder
+            engineUrl={engineUrl}
+            live={live}
+            engineOnline={engineOnline}
+            expectedClass={activeSerial && !completedSummary ? activeCheckpoint?.spec.expectedClass : undefined}
+            checkpointLabel={
+              activeSerial && !completedSummary
+                ? `STEP ${activeIndex + 1}/${checkpoints.length} · ${activeCheckpoint?.spec.shortName}`
+                : 'AUTO-SCAN · 2D DATA MATRIX'
+            }
+            lockProgress={autonomous ? lockProgress : 0}
+            lockTone={autonomous ? lockTone : 'idle'}
+            lockHint={autonomous ? lockHint : undefined}
+            showControlsToggle
+            onToggleControls={() => setShowCameraSettings((v) => !v)}
+            minHeight={500}
+          />
+
+          {stageMessage && (
+            <div
+              style={{
+                padding: '12px 16px',
+                borderRadius: 10,
+                fontSize: 13,
+                fontWeight: 500,
+                display: 'flex',
+                alignItems: 'center',
+                gap: 10,
+                background:
+                  stageMessage.type === 'pass'
+                    ? 'var(--status-completed-bg)'
+                    : stageMessage.type === 'warn'
+                    ? 'var(--status-in-progress-bg)'
+                    : 'var(--status-rejected-bg)',
+                color:
+                  stageMessage.type === 'pass'
+                    ? 'var(--status-completed)'
+                    : stageMessage.type === 'warn'
+                    ? 'var(--copper-dark)'
+                    : 'var(--status-rejected)',
+                border: '1px solid currentColor',
+              }}
+            >
+              {stageMessage.type === 'pass' ? (
+                <CheckCircle2 size={16} />
+              ) : stageMessage.type === 'warn' ? (
+                <AlertTriangle size={16} />
+              ) : (
+                <ShieldAlert size={16} />
+              )}
+              <span>{stageMessage.text}</span>
+            </div>
+          )}
+        </div>
+
+        {/* RIGHT: Auto-Detected Part Serial & Autonomous 4-Step Pipeline */}
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
+          {/* Part Data Matrix Card */}
+          <div className="card" style={{ padding: 20, border: '1px solid var(--silk)' }}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 10 }}>
+              <span className="font-mono" style={{ fontSize: 11, fontWeight: 600, color: 'var(--ash)', letterSpacing: '0.07em' }}>
+                01 · 2D DATA MATRIX AUTO-TRIGGER
+              </span>
+              {activeSerial && (
+                <button
+                  onClick={handleResetPart}
+                  style={{
+                    background: 'none',
+                    border: 'none',
+                    fontSize: 12,
+                    color: 'var(--copper-bronze)',
+                    cursor: 'pointer',
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    gap: 4,
+                    fontWeight: 500,
+                  }}
+                >
+                  <RotateCcw size={13} /> Reset
+                </button>
+              )}
+            </div>
+
+            {activeSerial ? (
+              <div
+                style={{
+                  padding: '12px 14px',
+                  borderRadius: 10,
+                  background: 'white',
+                  border: '1px solid var(--copper-bronze)',
+                  display: 'flex',
+                  justifyContent: 'space-between',
+                  alignItems: 'center',
+                }}
+              >
+                <div>
+                  <div className="font-mono" style={{ fontSize: 10, color: 'var(--ash)' }}>ACTIVE PART SERIAL</div>
+                  <div className="font-mono" style={{ fontSize: 16, fontWeight: 700, color: 'var(--charcoal)' }}>
+                    {activeSerial}
+                  </div>
+                </div>
+                <span className="badge badge-in-progress">
+                  {completedSummary ? completedSummary.result : 'LIVE AI SCAN'}
+                </span>
+              </div>
+            ) : (
+              <form
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  handleStartPart();
+                }}
+                style={{ display: 'flex', gap: 8 }}
+              >
+                <input
+                  ref={dmInputRef}
+                  className="input input-mono"
+                  placeholder={autonomous ? 'Show 2D Data Matrix to camera (or scan/type)...' : 'Scan or type Data Matrix serial...'}
+                  value={dataMatrix}
+                  onChange={(e) => setDataMatrix(e.target.value)}
+                  style={{ minHeight: 40 }}
+                />
+                <button type="submit" className="btn btn-secondary" style={{ minHeight: 40, padding: '0 14px', flexShrink: 0, gap: 6 }}>
+                  Start <ArrowRight size={14} />
+                </button>
+              </form>
+            )}
+
+            {/* Blocked Re-Scan Notice: Already Cleared (All Green) OR Denied (Not Rework) */}
+            {blockedScanNotice && (
+              <div
+                style={{
+                  marginTop: 12,
+                  padding: '14px 16px',
+                  borderRadius: 10,
+                  background:
+                    blockedScanNotice.decision === 'BLOCK_ALREADY_PASSED'
+                      ? 'var(--status-completed-bg)'
+                      : '#FBF1F1',
+                  border: `1.5px solid ${
+                    blockedScanNotice.decision === 'BLOCK_ALREADY_PASSED'
+                      ? 'var(--status-completed)'
+                      : 'var(--status-rejected)'
+                  }`,
+                  display: 'flex',
+                  gap: 10,
+                  alignItems: 'flex-start',
+                }}
+              >
+                {blockedScanNotice.decision === 'BLOCK_ALREADY_PASSED' ? (
+                  <CheckCircle2 size={18} color="var(--status-completed)" style={{ flexShrink: 0, marginTop: 1 }} />
+                ) : (
+                  <XCircle size={18} color="var(--status-rejected)" style={{ flexShrink: 0, marginTop: 1 }} />
+                )}
+                <div style={{ fontSize: 12, lineHeight: 1.45 }}>
+                  <div
+                    style={{
+                      fontWeight: 700,
+                      color:
+                        blockedScanNotice.decision === 'BLOCK_ALREADY_PASSED'
+                          ? 'var(--status-completed)'
+                          : 'var(--status-rejected)',
+                    }}
+                  >
+                    {blockedScanNotice.title} — <span className="font-mono">{blockedScanNotice.serial}</span>
+                  </div>
+                  <div style={{ color: 'var(--slate)', marginTop: 2 }}>{blockedScanNotice.message}</div>
+                  {autoResetCountdown !== null && (
+                    <div className="font-mono" style={{ fontSize: 10, color: 'var(--ash)', marginTop: 4 }}>
+                      Ready for next part in {autoResetCountdown}s...
                     </div>
-                    <div>
-                      <div style={{ fontSize: 14, fontWeight: 600, color: isActive ? 'var(--copper-bronze)' : 'var(--charcoal)', marginBottom: 4 }}>
-                        {cp.name}
+                  )}
+                </div>
+              </div>
+            )}
+
+            {/* Authorized Rework Re-Inspection Banner */}
+            {partHistory?.scanDecision === 'ALLOW_REWORK_RESCAN' && activeSerial && (
+              <div
+                style={{
+                  marginTop: 12,
+                  padding: '12px 14px',
+                  borderRadius: 10,
+                  background: 'var(--status-in-progress-bg)',
+                  border: '1px solid rgba(198, 139, 47, 0.45)',
+                  display: 'flex',
+                  gap: 10,
+                  alignItems: 'flex-start',
+                }}
+              >
+                <AlertTriangle size={17} color="var(--copper-bronze)" style={{ flexShrink: 0, marginTop: 1 }} />
+                <div style={{ fontSize: 12, lineHeight: 1.45 }}>
+                  <div style={{ fontWeight: 700, color: 'var(--copper-dark)' }}>
+                    REWORK RE-INSPECTION AUTHORIZED ({partHistory.priorNcCount} prior NC)
+                  </div>
+                  <div style={{ color: 'var(--slate)', marginTop: 2 }}>
+                    Prior NC <span className="font-mono">{partHistory.latestNc?.ncCode}</span> ({partHistory.latestNc?.missingOperationName}) was closed as <strong>REWORK</strong>. This re-scan will be logged in Repeat-NC reports.
+                  </div>
+                </div>
+              </div>
+            )}
+          </div>
+
+          {/* Autonomous 4-Checkpoint Sequence Card */}
+          <div className="card" style={{ padding: 20, border: '1px solid var(--silk)' }}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 14 }}>
+              <span className="font-mono" style={{ fontSize: 11, fontWeight: 600, color: 'var(--ash)', letterSpacing: '0.07em' }}>
+                02 · AUTONOMOUS CHECKPOINT SEQUENCE
+              </span>
+              <span className="font-mono" style={{ fontSize: 11, color: 'var(--copper-bronze)', fontWeight: 600 }}>
+                {checkpoints.filter((c) => c.status === 'PASSED').length} / {checkpoints.length} VERIFIED
+              </span>
+            </div>
+
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+              {checkpoints.map((item, idx) => {
+                const isCurrent = Boolean(activeSerial && !completedSummary && idx === activeIndex);
+                const isPass = item.status === 'PASSED';
+                const isFail = item.status === 'FAILED';
+
+                return (
+                  <div
+                    key={item.spec.id}
+                    style={{
+                      padding: '13px 14px',
+                      borderRadius: 10,
+                      background: isCurrent ? 'white' : isPass ? 'var(--status-completed-bg)' : isFail ? 'var(--status-rejected-bg)' : 'var(--bone-white)',
+                      border: isCurrent
+                        ? '1.5px solid var(--copper-bronze)'
+                        : isPass
+                        ? '1px solid rgba(58, 107, 74, 0.25)'
+                        : isFail
+                        ? '1px solid rgba(139, 58, 58, 0.35)'
+                        : '1px solid var(--silk)',
+                      transition: 'all 0.18s ease',
+                    }}
+                  >
+                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 10 }}>
+                      <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+                        <div
+                          style={{
+                            width: 24,
+                            height: 24,
+                            borderRadius: '50%',
+                            background: isPass
+                              ? 'var(--status-completed)'
+                              : isFail
+                              ? 'var(--status-rejected)'
+                              : isCurrent
+                              ? 'var(--copper-bronze)'
+                              : 'var(--silk)',
+                            color: isPass || isFail || isCurrent ? 'white' : 'var(--slate)',
+                            display: 'flex',
+                            alignItems: 'center',
+                            justifyContent: 'center',
+                            fontSize: 11,
+                            fontWeight: 600,
+                            flexShrink: 0,
+                          }}
+                        >
+                          {isPass ? <Check size={13} /> : isFail ? <X size={13} /> : idx + 1}
+                        </div>
+                        <div>
+                          <div style={{ fontSize: 13, fontWeight: 600, color: 'var(--charcoal)' }}>
+                            {item.spec.name}
+                          </div>
+                          <div className="font-mono" style={{ fontSize: 10, color: 'var(--ash)', marginTop: 2 }}>
+                            {item.spec.cameraSlot} · {item.spec.balloon}
+                          </div>
+                        </div>
                       </div>
-                      <div style={{ fontSize: 12, color: 'var(--slate)', lineHeight: 1.4 }}>
-                        {cp.description}
-                      </div>
+
+                      {item.aiConfidence !== undefined ? (
+                        <span
+                          className="font-mono"
+                          style={{
+                            fontSize: 11,
+                            fontWeight: 600,
+                            color: isPass ? 'var(--status-completed)' : 'var(--status-rejected)',
+                          }}
+                        >
+                          {Math.round(item.aiConfidence * 100)}%
+                        </span>
+                      ) : isCurrent && autonomous ? (
+                        <span className="font-mono" style={{ fontSize: 10, color: 'var(--copper-bronze)', fontWeight: 600 }}>
+                          {lockProgress > 0.05 ? `${Math.round(lockProgress * 100)}%` : 'TRACKING'}
+                        </span>
+                      ) : null}
                     </div>
+
+                    {isCurrent && (
+                      <div style={{ marginTop: 8, paddingLeft: 34 }}>
+                        <div style={{ fontSize: 11, color: 'var(--slate)', lineHeight: 1.45 }}>
+                          {item.spec.guidance}
+                        </div>
+                        {autonomous && (
+                          <div style={{ marginTop: 8, height: 4, borderRadius: 2, background: 'var(--linen)', overflow: 'hidden' }}>
+                            <div
+                              style={{
+                                width: `${Math.round(lockProgress * 100)}%`,
+                                height: '100%',
+                                background: lockTone === 'fail' ? 'var(--status-rejected)' : 'var(--status-completed)',
+                                transition: 'width 0.14s linear',
+                              }}
+                            />
+                          </div>
+                        )}
+                      </div>
+                    )}
+
+                    {item.spec.infersCheckpoints && isPass && (
+                      <div
+                        className="font-mono"
+                        style={{
+                          marginTop: 8,
+                          marginLeft: 34,
+                          fontSize: 10,
+                          color: 'var(--status-completed)',
+                          padding: '4px 8px',
+                          borderRadius: 6,
+                          background: 'rgba(58, 107, 74, 0.08)',
+                          display: 'inline-block',
+                        }}
+                      >
+                        M6 #1 & M6 #2 PASSED BY OPERATION INFERENCE
+                      </div>
+                    )}
                   </div>
                 );
               })}
             </div>
-          </div>
 
+            {/* Bottom Status: Completely Hands-Free in Autonomous Mode; Manual buttons only in Manual Mode */}
+            <div style={{ marginTop: 18 }}>
+              {completedSummary ? (
+                <div
+                  style={{
+                    padding: 16,
+                    borderRadius: 10,
+                    background: completedSummary.result === 'PASS' ? 'var(--status-completed-bg)' : 'var(--status-rejected-bg)',
+                    border: `1px solid ${completedSummary.result === 'PASS' ? 'var(--status-completed)' : 'var(--status-rejected)'}`,
+                    textAlign: 'center',
+                  }}
+                >
+                  <div style={{ fontSize: 15, fontWeight: 700, color: completedSummary.result === 'PASS' ? 'var(--status-completed)' : 'var(--status-rejected)' }}>
+                    {completedSummary.result === 'PASS' ? 'PART VERIFIED & RELEASED' : 'PART FAILED — NC ESCALATED'}
+                  </div>
+                  <div className="font-mono" style={{ fontSize: 11, color: 'var(--slate)', marginTop: 4 }}>
+                    {completedSummary.serial} · Scan #{completedSummary.scanAttempt}
+                    {completedSummary.isRepeatNc ? ` · REPEAT-NC (${completedSummary.priorNcCode})` : ''}
+                  </div>
+                  {autoResetCountdown !== null ? (
+                    <div className="font-mono" style={{ fontSize: 11, color: 'var(--status-completed)', marginTop: 8 }}>
+                      Ready for next 2D Data Matrix in {autoResetCountdown}s...
+                    </div>
+                  ) : (
+                    <button
+                      className="btn btn-primary"
+                      onClick={handleResetPart}
+                      style={{ marginTop: 12, width: '100%', minHeight: 38 }}
+                    >
+                      Ready for Next Housing
+                    </button>
+                  )}
+                </div>
+              ) : autonomous ? (
+                <div
+                  style={{
+                    padding: '12px 14px',
+                    borderRadius: 10,
+                    background: 'var(--bone-white)',
+                    border: '1px solid var(--silk)',
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'space-between',
+                    fontSize: 12,
+                    color: 'var(--slate)',
+                  }}
+                >
+                  <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8 }}>
+                    <Zap size={14} color="var(--status-completed)" />
+                    {activeSerial
+                      ? 'Hands-Free AI Active — hold feature steady in reticle to auto-verify'
+                      : 'Hands-Free Standby — show 2D Data Matrix to camera to begin'}
+                  </span>
+                  <span className="font-mono" style={{ fontSize: 10, color: 'var(--ash)' }}>NO CLICKS</span>
+                </div>
+              ) : (
+                <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+                  <button
+                    className="btn btn-primary"
+                    disabled={!activeSerial || isCapturing || !engineOnline}
+                    onClick={() => handleVerifyCheckpoint(false)}
+                    style={{ width: '100%', minHeight: 44, fontSize: 14, fontWeight: 600, gap: 8 }}
+                  >
+                    <CheckCircle2 size={16} />
+                    {isCapturing
+                      ? 'Evaluating Frame...'
+                      : activeSerial
+                      ? `Verify ${activeCheckpoint?.spec.shortName}`
+                      : 'Load Serial to Begin'}
+                  </button>
+                  {activeSerial && (
+                    <button
+                      className="btn btn-danger"
+                      disabled={isCapturing || !engineOnline}
+                      onClick={() => handleVerifyCheckpoint(true)}
+                      style={{ width: '100%', minHeight: 34, fontSize: 12, gap: 6 }}
+                    >
+                      <XCircle size={14} /> Flag Missing Operation & Trigger NC Lock
+                    </button>
+                  )}
+                </div>
+              )}
+            </div>
+          </div>
         </div>
-      )}
+      </div>
 
-      {stage === 'COMPLETED' && (
-        <div className="card" style={{ padding: 64, textAlign: 'center' }}>
-          <div style={{ width: 80, height: 80, background: '#E6F4EA', borderRadius: '50%', display: 'flex', alignItems: 'center', justifyContent: 'center', margin: '0 auto 24px auto' }}>
-            <CheckCircle2 size={40} color="var(--status-approved)" />
-          </div>
-          <h2 style={{ fontSize: 24, fontWeight: 700, color: 'var(--charcoal)', marginBottom: 12 }}>Inspection Passed</h2>
-          <p style={{ fontSize: 15, color: 'var(--ash)', maxWidth: 400, margin: '0 auto 32px auto' }}>
-            All critical geometry checks (Balloons 62-66, 70-73, 10-13) have been successfully verified via camera.
-          </p>
-          <div style={{ display: 'flex', gap: 16, justifyContent: 'center' }}>
-            <button className="btn btn-secondary" onClick={() => setStage('SCANNING')}>Scan Next Part</button>
-            <button className="btn btn-primary">Save to PQC Report</button>
+      {/* NFC Worker Shift Tap-In Modal */}
+      {showNfcModal && (
+        <div
+          style={{
+            position: 'fixed',
+            inset: 0,
+            background: 'rgba(28, 26, 24, 0.48)',
+            backdropFilter: 'blur(4px)',
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+            zIndex: 1000,
+          }}
+          onClick={() => setShowNfcModal(false)}
+        >
+          <div
+            className="card"
+            style={{ width: 440, maxWidth: '92vw', padding: 28, background: 'var(--bone-white)', border: '1px solid var(--stone)' }}
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 16 }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+                <div
+                  style={{
+                    width: 36,
+                    height: 36,
+                    borderRadius: 9,
+                    background: 'rgba(139, 105, 20, 0.1)',
+                    color: 'var(--copper-bronze)',
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                  }}
+                >
+                  <Nfc size={18} />
+                </div>
+                <div>
+                  <h3 style={{ fontSize: 16, fontWeight: 600, color: 'var(--charcoal)', margin: 0 }}>
+                    Worker NFC Shift Tap-In
+                  </h3>
+                  <div className="font-mono" style={{ fontSize: 11, color: 'var(--ash)' }}>
+                    {currentShift} · {STATION_NAME}
+                  </div>
+                </div>
+              </div>
+              <button onClick={() => setShowNfcModal(false)} style={{ background: 'none', border: 'none', cursor: 'pointer', color: 'var(--ash)' }}>
+                <X size={18} />
+              </button>
+            </div>
+
+            <p style={{ fontSize: 13, color: 'var(--slate)', marginBottom: 16, lineHeight: 1.5 }}>
+              Tap the worker&apos;s NFC badge on the USB reader (or type Employee Code). All parts inspected during this shift will be logged to this operator in PostgreSQL.
+            </p>
+
+            <form onSubmit={handleNfcTapSubmit} style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+              <input
+                autoFocus
+                className="input input-mono"
+                placeholder="Tap NFC card now or enter Employee Code..."
+                value={nfcInput}
+                onChange={(e) => setNfcInput(e.target.value)}
+              />
+              {nfcError && (
+                <div style={{ fontSize: 12, color: 'var(--status-rejected)' }}>{nfcError}</div>
+              )}
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginTop: 4 }}>
+                <Link to="/pqc/vision-results" style={{ fontSize: 12, color: 'var(--copper-bronze)', textDecoration: 'none' }}>
+                  Manage NFC Badges →
+                </Link>
+                <button type="submit" className="btn btn-primary" disabled={nfcLoading} style={{ minHeight: 40 }}>
+                  {nfcLoading ? 'Verifying...' : 'Confirm Tap-In'}
+                </button>
+              </div>
+            </form>
           </div>
         </div>
       )}

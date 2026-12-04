@@ -57,6 +57,13 @@ public class User {
     @Column(name = "employee_code", length = 50)
     private String employeeCode;
 
+    @Column(name = "nfc_uid", unique = true, length = 100)
+    private String nfcUid;
+
+    @Column(name = "authority_pin", length = 20)
+    @JsonIgnore
+    private String authorityPin;
+
     @Column(length = 255)
     private String email;
 

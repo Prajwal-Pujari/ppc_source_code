@@ -25,4 +25,12 @@ public interface UserRepository extends JpaRepository<User, UUID> {
     List<User> findByFactoryIdAndIsActiveTrue(UUID factoryId);
 
     List<User> findByFactoryIdAndRoleAndIsActiveTrue(UUID factoryId, UserRole role);
+
+    Optional<User> findByNfcUidIgnoreCase(String nfcUid);
+
+    Optional<User> findByEmployeeCodeIgnoreCase(String employeeCode);
+
+    List<User> findByAuthorityPin(String authorityPin);
+
+    List<User> findAllByOrderByFullNameAsc();
 }

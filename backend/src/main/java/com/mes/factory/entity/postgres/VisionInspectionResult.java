@@ -55,6 +55,38 @@ public class VisionInspectionResult {
     @Builder.Default
     private Integer defectsFound = 0;
 
+    @Column(name = "operator_id")
+    private UUID operatorId;
+
+    @Column(name = "operator_name")
+    private String operatorName;
+
+    @Column(name = "operator_nfc_uid", length = 100)
+    private String operatorNfcUid;
+
+    @Column(name = "shift_name", length = 100)
+    private String shiftName;
+
+    @Column(name = "camera_station", length = 100)
+    private String cameraStation;
+
+    @Column(name = "part_similarity")
+    private Double partSimilarity;
+
+    @Column(name = "scan_attempt", nullable = false)
+    @Builder.Default
+    private Integer scanAttempt = 1;
+
+    @Column(name = "is_repeat_nc", nullable = false)
+    @Builder.Default
+    private Boolean isRepeatNc = false;
+
+    @Column(name = "prior_nc_code", length = 100)
+    private String priorNcCode;
+
+    @Column(name = "snapshot_base64", columnDefinition = "TEXT")
+    private String snapshotBase64;
+
     @CreationTimestamp
     @Column(name = "created_at", updatable = false)
     private OffsetDateTime createdAt;

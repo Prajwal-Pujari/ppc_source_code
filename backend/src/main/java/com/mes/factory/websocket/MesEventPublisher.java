@@ -35,4 +35,10 @@ public class MesEventPublisher {
         log.debug("Publishing worker notification to {}", destination);
         messagingTemplate.convertAndSend(destination, payload);
     }
+
+    public void publishVisionNcAlert(UUID factoryId, Object payload) {
+        String topic = "/topic/factory/" + factoryId + "/vision-nc-alerts";
+        log.debug("Publishing vision NC alert to {}", topic);
+        messagingTemplate.convertAndSend(topic, payload);
+    }
 }

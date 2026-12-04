@@ -36,6 +36,12 @@ export function useWebSocket() {
           queryClient.invalidateQueries();
         });
 
+        client.subscribe(`/topic/factory/${user.factoryId}/vision-nc-alerts`, (msg) => {
+          const data = JSON.parse(msg.body);
+          addNotification(data.title || 'Vision NC Alert', data.message || `Event: ${data.eventType}`, data.type || 'error');
+          queryClient.invalidateQueries();
+        });
+
         // Subscribe to personal notifications
         client.subscribe(`/queue/user/${user.id}/notifications`, (msg) => {
           const data = JSON.parse(msg.body);

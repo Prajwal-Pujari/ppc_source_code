@@ -1,0 +1,668 @@
+package com.mes.factory.service;
+
+import com.mes.factory.dto.VisionCheckpointDto;
+import com.mes.factory.dto.VisionResultDto;
+import com.mes.factory.entity.postgres.*;
+import com.mes.factory.repository.postgres.*;
+import com.mes.factory.security.CustomUserDetails;
+import com.mes.factory.websocket.MesEventPublisher;
+import org.springframework.security.core.Authentication;
+import org.springframework.security.core.context.SecurityContextHolder;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+
+import java.time.OffsetDateTime;
+import java.time.ZoneId;
+import java.time.ZonedDateTime;
+import java.time.format.DateTimeFormatter;
+import java.util.*;
+import java.util.stream.Collectors;
+
+@Service
+public class VisionService {
+
+    private static final ZoneId IST = ZoneId.of("Asia/Kolkata");
+    private static final DateTimeFormatter NC_TS_FMT = DateTimeFormatter.ofPattern("yyyyMMdd-HHmmss");
+
+    private final VisionInspectionResultRepository resultRepository;
+    private final VisionInspectionCheckpointRepository checkpointRepository;
+    private final VisionNfcShiftSessionRepository shiftSessionRepository;
+    private final VisionNcEscalationRepository escalationRepository;
+    private final UserRepository userRepository;
+    private final FactoryRepository factoryRepository;
+    private final MesEventPublisher eventPublisher;
+
+    public VisionService(
+            VisionInspectionResultRepository resultRepository,
+            VisionInspectionCheckpointRepository checkpointRepository,
+            VisionNfcShiftSessionRepository shiftSessionRepository,
+            VisionNcEscalationRepository escalationRepository,
+            UserRepository userRepository,
+            FactoryRepository factoryRepository,
+            MesEventPublisher eventPublisher
+    ) {
+        this.resultRepository = resultRepository;
+        this.checkpointRepository = checkpointRepository;
+        this.shiftSessionRepository = shiftSessionRepository;
+        this.escalationRepository = escalationRepository;
+        this.userRepository = userRepository;
+        this.factoryRepository = factoryRepository;
+        this.eventPublisher = eventPublisher;
+    }
+
+    public String detectCurrentShift() {
+        int hour = ZonedDateTime.now(IST).getHour();
+        if (hour >= 6 && hour < 14) return "Shift A (06:00 - 14:00)";
+        if (hour >= 14 && hour < 22) return "Shift B (14:00 - 22:00)";
+        return "Shift C (22:00 - 06:00)";
+    }
+
+    // -------------------------------------------------------------------------
+    // NFC Worker Badge Registry & Shift Sessions
+    // -------------------------------------------------------------------------
+    public List<Map<String, Object>> listUsersWithNfc() {
+        return userRepository.findAllByOrderByFullNameAsc().stream().map(u -> {
+            Map<String, Object> m = new LinkedHashMap<>();
+            m.put("id", u.getId());
+            m.put("fullName", u.getFullName());
+            m.put("username", u.getUsername());
+            m.put("employeeCode", u.getEmployeeCode());
+            m.put("role", u.getRole().name());
+            m.put("department", u.getDepartment());
+            m.put("isActive", u.getIsActive());
+            m.put("nfcUid", u.getNfcUid());
+            m.put("hasAuthorityPin", u.getAuthorityPin() != null && !u.getAuthorityPin().isBlank());
+            return m;
+        }).collect(Collectors.toList());
+    }
+
+    @Transactional
+    public Map<String, Object> updateUserNfc(UUID userId, String nfcUid, String authorityPin) {
+        User user = userRepository.findById(userId)
+                .orElseThrow(() -> new IllegalArgumentException("User not found"));
+
+        if (nfcUid != null) {
+            String trimmed = nfcUid.trim().toUpperCase();
+            if (trimmed.isEmpty()) {
+                user.setNfcUid(null);
+            } else {
+                userRepository.findByNfcUidIgnoreCase(trimmed).ifPresent(existing -> {
+                    if (!existing.getId().equals(userId)) {
+                        throw new IllegalStateException(
+                                "NFC badge '" + trimmed + "' is already assigned to " + existing.getFullName()
+                        );
+                    }
+                });
+                user.setNfcUid(trimmed);
+            }
+        }
+
+        if (authorityPin != null) {
+            String trimmedPin = authorityPin.trim();
+            user.setAuthorityPin(trimmedPin.isEmpty() ? null : trimmedPin);
+        }
+
+        User saved = userRepository.save(user);
+        Map<String, Object> out = new LinkedHashMap<>();
+        out.put("id", saved.getId());
+        out.put("fullName", saved.getFullName());
+        out.put("employeeCode", saved.getEmployeeCode());
+        out.put("role", saved.getRole().name());
+        out.put("nfcUid", saved.getNfcUid());
+        out.put("hasAuthorityPin", saved.getAuthorityPin() != null && !saved.getAuthorityPin().isBlank());
+        return out;
+    }
+
+    @Transactional
+    public VisionNfcShiftSession tapInWorker(String badgeInput, String shiftName, String stationName) {
+        String key = badgeInput == null ? "" : badgeInput.trim();
+        if (key.isEmpty()) {
+            throw new IllegalArgumentException("NFC UID or Employee Code is required.");
+        }
+
+        String station = (stationName == null || stationName.isBlank()) ? "STATION-1" : stationName.trim();
+        String shift = (shiftName == null || shiftName.isBlank()) ? detectCurrentShift() : shiftName.trim();
+
+        User user = userRepository.findByNfcUidIgnoreCase(key)
+                .or(() -> userRepository.findByEmployeeCodeIgnoreCase(key))
+                .or(() -> userRepository.findByUsername(key))
+                .orElseThrow(() -> new IllegalArgumentException(
+                        "Unrecognized NFC badge '" + key + "'. Assign this UID to a worker in Vision Results -> NFC Registry."
+                ));
+
+        if (Boolean.FALSE.equals(user.getIsActive())) {
+            throw new IllegalStateException("User account '" + user.getFullName() + "' is inactive.");
+        }
+
+        // End any previously active sessions on this station
+        List<VisionNfcShiftSession> activeSessions = shiftSessionRepository.findByStationNameAndIsActiveTrue(station);
+        OffsetDateTime now = OffsetDateTime.now();
+        for (VisionNfcShiftSession s : activeSessions) {
+            s.setIsActive(false);
+            s.setTappedOutAt(now);
+        }
+        shiftSessionRepository.saveAll(activeSessions);
+
+        VisionNfcShiftSession session = VisionNfcShiftSession.builder()
+                .userId(user.getId())
+                .operatorName(user.getFullName())
+                .employeeCode(user.getEmployeeCode())
+                .role(user.getRole().name())
+                .nfcUid(user.getNfcUid() != null ? user.getNfcUid() : key.toUpperCase())
+                .shiftName(shift)
+                .stationName(station)
+                .isActive(true)
+                .build();
+
+        return shiftSessionRepository.save(session);
+    }
+
+    public Optional<VisionNfcShiftSession> getActiveShiftSession(String stationName) {
+        String station = (stationName == null || stationName.isBlank()) ? "STATION-1" : stationName.trim();
+        return shiftSessionRepository.findFirstByStationNameAndIsActiveTrueOrderByTappedInAtDesc(station);
+    }
+
+    @Transactional
+    public void signOutStation(String stationName) {
+        String station = (stationName == null || stationName.isBlank()) ? "STATION-1" : stationName.trim();
+        List<VisionNfcShiftSession> activeSessions = shiftSessionRepository.findByStationNameAndIsActiveTrue(station);
+        OffsetDateTime now = OffsetDateTime.now();
+        for (VisionNfcShiftSession s : activeSessions) {
+            s.setIsActive(false);
+            s.setTappedOutAt(now);
+        }
+        shiftSessionRepository.saveAll(activeSessions);
+    }
+
+    public List<VisionNfcShiftSession> listShiftSessions() {
+        return shiftSessionRepository.findTop100ByOrderByTappedInAtDesc();
+    }
+
+    // -------------------------------------------------------------------------
+    // Repeat-Scan & NC Closure Gatekeeping Lookup
+    // -------------------------------------------------------------------------
+    public Map<String, Object> getPartHistory(String dataMatrix) {
+        String dm = dataMatrix == null ? "" : dataMatrix.trim();
+        List<VisionInspectionResult> results = dm.isEmpty()
+                ? Collections.emptyList()
+                : resultRepository.findByDataMatrixIgnoreCaseOrderByCreatedAtDesc(dm);
+        List<VisionNcEscalation> priorNcs = dm.isEmpty()
+                ? Collections.emptyList()
+                : escalationRepository.findByDataMatrixIgnoreCaseOrderByEscalatedAtDesc(dm);
+
+        VisionInspectionResult latestResult = results.isEmpty() ? null : results.get(0);
+        VisionNcEscalation latestNc = priorNcs.isEmpty() ? null : priorNcs.get(0);
+
+        String scanDecision;
+        boolean allowed;
+        String decisionTitle;
+        String decisionMessage;
+
+        if (latestResult == null && latestNc == null) {
+            scanDecision = "ALLOW_NEW";
+            allowed = true;
+            decisionTitle = "New Part";
+            decisionMessage = "Part has not been inspected before. Ready for autonomous inspection.";
+        } else if (latestResult != null && "PASS".equalsIgnoreCase(latestResult.getOverallResult())) {
+            scanDecision = "BLOCK_ALREADY_PASSED";
+            allowed = false;
+            decisionTitle = "Already Cleared (All Green)";
+            decisionMessage = "Part " + dm + " already passed all checks and is cleared. Re-scanning is not permitted.";
+        } else if (latestNc != null
+                && "CLEARED".equalsIgnoreCase(latestNc.getStatus())
+                && "REWORK".equalsIgnoreCase(latestNc.getDisposition())) {
+            scanDecision = "ALLOW_REWORK_RESCAN";
+            allowed = true;
+            decisionTitle = "Rework Re-Inspection Authorized";
+            decisionMessage = "Prior NC " + latestNc.getNcCode() + " was closed as REWORK by "
+                    + (latestNc.getClearedByName() != null ? latestNc.getClearedByName() : "Higher Authority")
+                    + ". Re-inspection entry is permitted.";
+        } else {
+            scanDecision = "BLOCK_NOT_REWORK";
+            allowed = false;
+            String reason = latestNc != null
+                    ? (latestNc.getNcCode() + " is " + latestNc.getStatus()
+                        + (latestNc.getDisposition() != null ? " (" + latestNc.getDisposition() + ")" : ""))
+                    : "previous inspection failed without REWORK clearance";
+            decisionTitle = "Re-Scan Denied";
+            decisionMessage = "Part " + dm + " cannot be re-scanned because " + reason
+                    + ". Only parts cleared as REWORK after NC closure may re-enter.";
+        }
+
+        Map<String, Object> out = new LinkedHashMap<>();
+        out.put("dataMatrix", dm);
+        out.put("totalScans", results.size());
+        out.put("hasPriorNc", !priorNcs.isEmpty());
+        out.put("priorNcCount", priorNcs.size());
+        out.put("latestNc", latestNc);
+        out.put("latestResult", latestResult);
+        out.put("priorNcs", priorNcs);
+        out.put("priorResults", results);
+        out.put("allowed", allowed);
+        out.put("scanDecision", scanDecision);
+        out.put("decisionTitle", decisionTitle);
+        out.put("decisionMessage", decisionMessage);
+        return out;
+    }
+
+    // -------------------------------------------------------------------------
+    // Submit Inspection Result + Hard NC Line-Stop Escalation + Repeat-NC Log
+    // -------------------------------------------------------------------------
+    @Transactional
+    public Map<String, Object> submitInspectionResult(VisionResultDto dto) {
+        String station = (dto.getCameraStation() == null || dto.getCameraStation().isBlank())
+                ? "STATION-1"
+                : dto.getCameraStation().trim();
+
+        // Enforce hard line-stop interlock at backend level
+        Optional<VisionNcEscalation> activeLock = escalationRepository.findFirstByStationNameAndStatusOrderByEscalatedAtDesc(station, "LOCKED")
+                .or(() -> escalationRepository.findFirstByStatusOrderByEscalatedAtDesc("LOCKED"));
+        if (activeLock.isPresent()) {
+            throw new IllegalStateException(
+                    "INSPECTION_LOCKED: Active NC Escalation " + activeLock.get().getNcCode() +
+                            " requires Higher Authority clearance before scanning another part."
+            );
+        }
+
+        OffsetDateTime parsedInspectedAt = parseTimestamp(dto.getInspectedAt());
+        String dm = (dto.getDataMatrix() == null || dto.getDataMatrix().isBlank())
+                ? dto.getPartId()
+                : dto.getDataMatrix().trim();
+
+        // Enforce part re-scan & NC rework closure rules at backend level
+        Map<String, Object> eligibility = getPartHistory(dm);
+        if (!Boolean.TRUE.equals(eligibility.get("allowed"))) {
+            throw new IllegalArgumentException(
+                    eligibility.get("scanDecision") + ": " + eligibility.get("decisionMessage")
+            );
+        }
+
+        // Resolve operator from DTO, active NFC shift session, or current logged-in user
+        UUID operatorId = dto.getOperatorId();
+        String operatorName = dto.getOperatorName();
+        String operatorNfcUid = dto.getOperatorNfcUid();
+        String shiftName = dto.getShiftName();
+
+        Optional<VisionNfcShiftSession> activeSession = getActiveShiftSession(station);
+        if (activeSession.isPresent()) {
+            VisionNfcShiftSession s = activeSession.get();
+            if (operatorId == null) operatorId = s.getUserId();
+            if (operatorName == null || operatorName.isBlank()) operatorName = s.getOperatorName();
+            if (operatorNfcUid == null || operatorNfcUid.isBlank()) operatorNfcUid = s.getNfcUid();
+            if (shiftName == null || shiftName.isBlank()) shiftName = s.getShiftName();
+        }
+        if (operatorName == null || operatorName.isBlank()) {
+            CustomUserDetails currentUser = getCurrentAuthenticatedUser();
+            if (currentUser != null) {
+                operatorId = currentUser.getUserId();
+                operatorName = currentUser.getFullName();
+            } else {
+                operatorName = "Unassigned Operator";
+            }
+        }
+        if (shiftName == null || shiftName.isBlank()) {
+            shiftName = detectCurrentShift();
+        }
+
+        // Repeat-Scan & Prior-NC detection
+        int scanAttempt = (int) resultRepository.countByDataMatrixIgnoreCase(dm) + 1;
+        List<VisionNcEscalation> priorNcs = escalationRepository.findByDataMatrixIgnoreCaseOrderByEscalatedAtDesc(dm);
+        boolean isRepeatNc = !priorNcs.isEmpty();
+        String priorNcCode = isRepeatNc ? priorNcs.get(0).getNcCode() : null;
+
+        if (isRepeatNc) {
+            VisionNcEscalation latestPrior = priorNcs.get(0);
+            latestPrior.setRepeatScanCount((latestPrior.getRepeatScanCount() == null ? 0 : latestPrior.getRepeatScanCount()) + 1);
+            latestPrior.setLastRepeatScanAt(OffsetDateTime.now());
+            escalationRepository.save(latestPrior);
+        }
+
+        VisionInspectionResult result = VisionInspectionResult.builder()
+                .partId(dto.getPartId() != null && !dto.getPartId().isBlank() ? dto.getPartId() : dm)
+                .dataMatrix(dm)
+                .overallResult(dto.getOverallResult() != null ? dto.getOverallResult().toUpperCase() : "PASS")
+                .inspectionMethod(dto.getInspectionMethod() != null ? dto.getInspectionMethod() : "AI_OPTICAL_STATION")
+                .inspectedAt(parsedInspectedAt)
+                .defectsFound(dto.getDefectsFound() != null ? dto.getDefectsFound() : 0)
+                .operatorId(operatorId)
+                .operatorName(operatorName)
+                .operatorNfcUid(operatorNfcUid)
+                .shiftName(shiftName)
+                .cameraStation(station)
+                .partSimilarity(dto.getPartSimilarity())
+                .scanAttempt(scanAttempt)
+                .isRepeatNc(isRepeatNc)
+                .priorNcCode(priorNcCode)
+                .snapshotBase64(null)
+                .build();
+
+        VisionInspectionResult savedResult = resultRepository.save(result);
+
+        List<VisionInspectionCheckpoint> savedCheckpoints = new ArrayList<>();
+        if (dto.getCheckpoints() != null && !dto.getCheckpoints().isEmpty()) {
+            List<VisionInspectionCheckpoint> checkpoints = dto.getCheckpoints().stream().map(cp ->
+                    VisionInspectionCheckpoint.builder()
+                            .result(savedResult)
+                            .checkpointId(cp.getId())
+                            .checkpointName(cp.getName())
+                            .balloon(cp.getBalloon())
+                            .expectedClass(cp.getExpectedClass())
+                            .aiClass(cp.getAiClass())
+                            .aiConfidence(cp.getAiConfidence())
+                            .resultStatus(cp.getResult())
+                            .defectType(cp.getDefectType())
+                            .build()
+            ).collect(Collectors.toList());
+            savedCheckpoints = checkpointRepository.saveAll(checkpoints);
+            savedResult.setCheckpoints(savedCheckpoints);
+        }
+
+        VisionNcEscalation createdEscalation = null;
+        if ("FAIL".equalsIgnoreCase(savedResult.getOverallResult())) {
+            VisionCheckpointDto failedCp = null;
+            if (dto.getCheckpoints() != null) {
+                failedCp = dto.getCheckpoints().stream()
+                        .filter(c -> "FAIL".equalsIgnoreCase(c.getResult()))
+                        .findFirst()
+                        .orElse(null);
+            }
+
+            String ncCode = "VNC-" + ZonedDateTime.now(IST).format(NC_TS_FMT) + "-" +
+                    String.format("%03d", (int) ((System.currentTimeMillis() / 7) % 1000));
+
+            createdEscalation = VisionNcEscalation.builder()
+                    .ncCode(ncCode)
+                    .inspectionResultId(savedResult.getId())
+                    .partId(savedResult.getPartId())
+                    .dataMatrix(dm)
+                    .missingOperationId(failedCp != null ? failedCp.getId() : "GENERAL")
+                    .missingOperationName(failedCp != null && failedCp.getName() != null
+                            ? failedCp.getName()
+                            : "Missing Machining Operation")
+                    .balloon(failedCp != null ? failedCp.getBalloon() : null)
+                    .defectType(failedCp != null && failedCp.getDefectType() != null
+                            ? failedCp.getDefectType()
+                            : "MISSING_OPERATION")
+                    .aiClass(failedCp != null ? failedCp.getAiClass() : null)
+                    .aiConfidence(failedCp != null ? failedCp.getAiConfidence() : null)
+                    .defectImageBase64(null)
+                    .operatorId(operatorId)
+                    .operatorName(operatorName)
+                    .operatorNfcUid(operatorNfcUid)
+                    .shiftName(shiftName)
+                    .stationName(station)
+                    .status("LOCKED")
+                    .repeatScanCount(isRepeatNc ? 1 : 0)
+                    .lastRepeatScanAt(isRepeatNc ? OffsetDateTime.now() : null)
+                    .build();
+
+            createdEscalation = escalationRepository.save(createdEscalation);
+            notifyHigherAuthority(createdEscalation, isRepeatNc);
+        } else if (isRepeatNc) {
+            notifyRepeatNcReturn(savedResult, priorNcCode);
+        }
+
+        Map<String, Object> response = new LinkedHashMap<>();
+        response.put("result", savedResult);
+        response.put("escalation", createdEscalation);
+        response.put("locked", createdEscalation != null);
+        response.put("isRepeatNc", isRepeatNc);
+        response.put("priorNcCode", priorNcCode);
+        response.put("scanAttempt", scanAttempt);
+        return response;
+    }
+
+    // -------------------------------------------------------------------------
+    // Active Line-Stop Lock & Higher-Authority Clearance
+    // -------------------------------------------------------------------------
+    public Optional<VisionNcEscalation> getActiveLock(String stationName) {
+        if (stationName != null && !stationName.isBlank()) {
+            Optional<VisionNcEscalation> byStation = escalationRepository
+                    .findFirstByStationNameAndStatusOrderByEscalatedAtDesc(stationName.trim(), "LOCKED");
+            if (byStation.isPresent()) return byStation;
+        }
+        return escalationRepository.findFirstByStatusOrderByEscalatedAtDesc("LOCKED");
+    }
+
+    @Transactional
+    public VisionNcEscalation clearNcEscalation(
+            UUID escalationId,
+            String nfcUid,
+            String authorityPin,
+            String disposition,
+            String remarks
+    ) {
+        VisionNcEscalation esc = escalationRepository.findById(escalationId)
+                .orElseThrow(() -> new IllegalArgumentException("NC Escalation not found."));
+
+        if ("CLEARED".equalsIgnoreCase(esc.getStatus())) {
+            return esc;
+        }
+
+        User authorityUser = resolveHigherAuthority(nfcUid, authorityPin);
+
+        esc.setStatus("CLEARED");
+        esc.setClearedByUserId(authorityUser.getId());
+        esc.setClearedByName(authorityUser.getFullName());
+        esc.setClearedByRole(authorityUser.getRole().name());
+        esc.setClearedByNfcUid(
+                (nfcUid != null && !nfcUid.isBlank()) ? nfcUid.trim().toUpperCase() : authorityUser.getNfcUid()
+        );
+        esc.setDisposition((disposition == null || disposition.isBlank()) ? "QUARANTINED" : disposition.trim().toUpperCase());
+        esc.setClearanceRemarks(remarks != null ? remarks.trim() : "");
+        esc.setClearedAt(OffsetDateTime.now());
+
+        VisionNcEscalation saved = escalationRepository.save(esc);
+        notifyNcCleared(saved);
+        return saved;
+    }
+
+    private User resolveHigherAuthority(String nfcUid, String authorityPin) {
+        // 1. Supervisor / Admin NFC Badge Tap
+        if (nfcUid != null && !nfcUid.isBlank()) {
+            User byBadge = userRepository.findByNfcUidIgnoreCase(nfcUid.trim())
+                    .or(() -> userRepository.findByEmployeeCodeIgnoreCase(nfcUid.trim()))
+                    .orElseThrow(() -> new SecurityException("Unrecognized Supervisor NFC badge."));
+            ensureAuthorityRole(byBadge);
+            return byBadge;
+        }
+
+        // 2. Higher-Authority PIN
+        if (authorityPin != null && !authorityPin.isBlank()) {
+            List<User> pinUsers = userRepository.findByAuthorityPin(authorityPin.trim());
+            Optional<User> authUser = pinUsers.stream()
+                    .filter(u -> Boolean.TRUE.equals(u.getIsActive()) && isAuthorityRole(u.getRole()))
+                    .findFirst();
+            if (authUser.isPresent()) {
+                return authUser.get();
+            }
+            throw new SecurityException("Invalid Higher-Authority PIN. Only active Supervisors or Admins can clear NC locks.");
+        }
+
+        // 3. Authenticated MES Session (ADMIN / SUPERVISOR)
+        CustomUserDetails current = getCurrentAuthenticatedUser();
+        if (current != null) {
+            User loggedIn = userRepository.findById(current.getUserId())
+                    .orElseThrow(() -> new SecurityException("Authenticated user not found."));
+            ensureAuthorityRole(loggedIn);
+            return loggedIn;
+        }
+
+        throw new SecurityException("Higher Authority authorization required: tap a Supervisor/Admin NFC badge, enter Authority PIN, or sign in as Admin/Supervisor.");
+    }
+
+    private boolean isAuthorityRole(UserRole role) {
+        return role == UserRole.ADMIN || role == UserRole.SUPERVISOR;
+    }
+
+    private void ensureAuthorityRole(User user) {
+        if (Boolean.FALSE.equals(user.getIsActive())) {
+            throw new SecurityException("Authority account is inactive.");
+        }
+        if (!isAuthorityRole(user.getRole())) {
+            throw new SecurityException(
+                    user.getFullName() + " (" + user.getRole() + ") does not have Higher Authority clearance privileges (requires SUPERVISOR or ADMIN)."
+            );
+        }
+    }
+
+    // -------------------------------------------------------------------------
+    // Queries & KPI Reports
+    // -------------------------------------------------------------------------
+    public List<VisionInspectionResult> listResults(Boolean repeatNcOnly, String search) {
+        List<VisionInspectionResult> list = Boolean.TRUE.equals(repeatNcOnly)
+                ? resultRepository.findByIsRepeatNcTrueOrderByCreatedAtDesc()
+                : resultRepository.findAllByOrderByCreatedAtDesc();
+
+        if (search != null && !search.isBlank()) {
+            String q = search.trim().toLowerCase();
+            return list.stream().filter(r ->
+                    (r.getDataMatrix() != null && r.getDataMatrix().toLowerCase().contains(q)) ||
+                    (r.getPartId() != null && r.getPartId().toLowerCase().contains(q)) ||
+                    (r.getOperatorName() != null && r.getOperatorName().toLowerCase().contains(q)) ||
+                    (r.getPriorNcCode() != null && r.getPriorNcCode().toLowerCase().contains(q))
+            ).collect(Collectors.toList());
+        }
+        return list;
+    }
+
+    public List<VisionNcEscalation> listEscalations(String status, Boolean repeatOnly, String search) {
+        List<VisionNcEscalation> list = (status != null && !status.isBlank() && !"ALL".equalsIgnoreCase(status))
+                ? escalationRepository.findByStatusOrderByEscalatedAtDesc(status.trim().toUpperCase())
+                : escalationRepository.findAllByOrderByEscalatedAtDesc();
+
+        if (Boolean.TRUE.equals(repeatOnly)) {
+            list = list.stream()
+                    .filter(e -> e.getRepeatScanCount() != null && e.getRepeatScanCount() > 0)
+                    .collect(Collectors.toList());
+        }
+
+        if (search != null && !search.isBlank()) {
+            String q = search.trim().toLowerCase();
+            list = list.stream().filter(e ->
+                    (e.getNcCode() != null && e.getNcCode().toLowerCase().contains(q)) ||
+                    (e.getDataMatrix() != null && e.getDataMatrix().toLowerCase().contains(q)) ||
+                    (e.getMissingOperationName() != null && e.getMissingOperationName().toLowerCase().contains(q)) ||
+                    (e.getOperatorName() != null && e.getOperatorName().toLowerCase().contains(q))
+            ).collect(Collectors.toList());
+        }
+        return list;
+    }
+
+    public Map<String, Object> getSummary(String stationName) {
+        List<VisionInspectionResult> allResults = resultRepository.findAllByOrderByCreatedAtDesc();
+        long total = allResults.size();
+        long passed = allResults.stream().filter(r -> "PASS".equalsIgnoreCase(r.getOverallResult())).count();
+        long failed = total - passed;
+        long repeatNcScans = allResults.stream().filter(r -> Boolean.TRUE.equals(r.getIsRepeatNc())).count();
+        long lockedNcs = escalationRepository.countByStatus("LOCKED");
+        long totalNcs = escalationRepository.count();
+        long repeatNcParts = escalationRepository.countByRepeatScanCountGreaterThan(0);
+
+        Map<String, Object> summary = new LinkedHashMap<>();
+        summary.put("totalInspections", total);
+        summary.put("passedCount", passed);
+        summary.put("failedCount", failed);
+        summary.put("firstPassYieldPct", total == 0 ? 100.0 : Math.round((passed * 1000.0) / total) / 10.0);
+        summary.put("lockedNcCount", lockedNcs);
+        summary.put("totalNcEscalations", totalNcs);
+        summary.put("repeatNcScans", repeatNcScans);
+        summary.put("repeatNcParts", repeatNcParts);
+        summary.put("currentShift", detectCurrentShift());
+        summary.put("activeSession", getActiveShiftSession(stationName).orElse(null));
+        summary.put("activeLock", getActiveLock(stationName).orElse(null));
+        return summary;
+    }
+
+    // -------------------------------------------------------------------------
+    // Real-Time WebSocket Alerts to Higher Authority (Supervisors & Admins)
+    // -------------------------------------------------------------------------
+    private void notifyHigherAuthority(VisionNcEscalation esc, boolean isRepeat) {
+        try {
+            Map<String, Object> payload = new LinkedHashMap<>();
+            payload.put("eventType", "VISION_NC_ESCALATION");
+            payload.put("type", "error");
+            payload.put("title", (isRepeat ? "REPEAT NC LOCKDOWN: " : "LINE-STOP NC: ") + esc.getNcCode());
+            payload.put("message", "Part " + esc.getDataMatrix() + " failed " + esc.getMissingOperationName()
+                    + " (Operator: " + esc.getOperatorName() + ", " + esc.getShiftName() + "). Line halted pending Higher Authority clearance.");
+            payload.put("ncCode", esc.getNcCode());
+            payload.put("escalationId", esc.getId());
+            payload.put("dataMatrix", esc.getDataMatrix());
+            payload.put("missingOperation", esc.getMissingOperationName());
+
+            UUID factoryId = resolveFactoryId();
+            if (factoryId != null) {
+                eventPublisher.publishVisionNcAlert(factoryId, payload);
+                List<User> authorities = new ArrayList<>();
+                authorities.addAll(userRepository.findByFactoryIdAndRoleAndIsActiveTrue(factoryId, UserRole.ADMIN));
+                authorities.addAll(userRepository.findByFactoryIdAndRoleAndIsActiveTrue(factoryId, UserRole.SUPERVISOR));
+                for (User auth : authorities) {
+                    eventPublisher.publishWorkerNotification(auth.getId(), payload);
+                }
+            }
+        } catch (Exception ignored) {
+            // Never fail transaction if WebSocket broadcast has no listeners
+        }
+    }
+
+    private void notifyRepeatNcReturn(VisionInspectionResult res, String priorNcCode) {
+        try {
+            Map<String, Object> payload = new LinkedHashMap<>();
+            payload.put("eventType", "VISION_REPEAT_NC_SCAN");
+            payload.put("type", "info");
+            payload.put("title", "Repeat-NC Part Rescanned: " + res.getDataMatrix());
+            payload.put("message", "Part " + res.getDataMatrix() + " (Prior NC: " + priorNcCode + ") rescanned (Attempt #"
+                    + res.getScanAttempt() + ") with result " + res.getOverallResult() + ".");
+            UUID factoryId = resolveFactoryId();
+            if (factoryId != null) {
+                eventPublisher.publishVisionNcAlert(factoryId, payload);
+            }
+        } catch (Exception ignored) {
+        }
+    }
+
+    private void notifyNcCleared(VisionNcEscalation esc) {
+        try {
+            Map<String, Object> payload = new LinkedHashMap<>();
+            payload.put("eventType", "VISION_NC_CLEARED");
+            payload.put("type", "success");
+            payload.put("title", "NC Lock Cleared: " + esc.getNcCode());
+            payload.put("message", esc.getClearedByName() + " (" + esc.getClearedByRole() + ") cleared "
+                    + esc.getDataMatrix() + " [" + esc.getDisposition() + "]. Inspection resumed.");
+            UUID factoryId = resolveFactoryId();
+            if (factoryId != null) {
+                eventPublisher.publishVisionNcAlert(factoryId, payload);
+            }
+        } catch (Exception ignored) {
+        }
+    }
+
+    private UUID resolveFactoryId() {
+        CustomUserDetails current = getCurrentAuthenticatedUser();
+        if (current != null && current.getFactoryId() != null) {
+            return current.getFactoryId();
+        }
+        return factoryRepository.findAll().stream().findFirst().map(Factory::getId).orElse(null);
+    }
+
+    private CustomUserDetails getCurrentAuthenticatedUser() {
+        Authentication auth = SecurityContextHolder.getContext().getAuthentication();
+        if (auth != null && auth.getPrincipal() instanceof CustomUserDetails cud) {
+            return cud;
+        }
+        return null;
+    }
+
+    private OffsetDateTime parseTimestamp(String raw) {
+        if (raw == null || raw.isBlank()) return OffsetDateTime.now();
+        try {
+            return OffsetDateTime.parse(raw);
+        } catch (Exception e) {
+            try {
+                return OffsetDateTime.parse(raw + "Z");
+            } catch (Exception ignored) {
+                return OffsetDateTime.now();
+            }
+        }
+    }
+}

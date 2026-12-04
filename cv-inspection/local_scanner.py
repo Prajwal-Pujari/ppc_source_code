@@ -22,15 +22,16 @@ from datetime import datetime
 from pylibdmtx.pylibdmtx import decode
 
 from ai_classifier import HoleClassifier
+from bluefox_camera import BlueFoxCamera
 
 # ==========================================
 # CONFIGURATION
 # ==========================================
 CAMERAS = {
-    0: "http://192.168.1.102:8080/video",  # PoE IP Camera
-    1: 1,  # Logical Camera 1 maps to physical USB index 1
-    2: 2,  # Logical Camera 2 maps to physical USB index 2
-    3: 3,  # Logical Camera 3 maps to physical USB index 3
+    0: "bluefox:0",  # Native Matrix Vision mvBlueFOX-MLC205C (5MP)
+    1: 1,            # Logical Camera 1 maps to physical USB index 1 (or "bluefox:1" / IP URL)
+    2: 2,            # Logical Camera 2 maps to physical USB index 2
+    3: 3,            # Logical Camera 3 maps to physical USB index 3
 }
 
 # The camera to use for the initial Data Matrix Scan
@@ -175,25 +176,45 @@ class LocalScannerApp:
     def switch_camera(self, camera_id):
         """Seamlessly drop the old camera and open the new one if different."""
         if self.current_camera_id == camera_id and self.cap is not None and self.cap.isOpened():
-            return True # Already on this camera
-            
+            return True  # Already on this camera
+
         print(f"\n[CAMERA] Switching to Camera {camera_id}...")
         if self.cap is not None:
             self.cap.release()
-            
+
         source = CAMERAS.get(camera_id, 0)
-        self.cap = cv2.VideoCapture(source)
+        if isinstance(source, str) and source.startswith("bluefox:"):
+            dev_idx = int(source.split(":")[1])
+            self.cap = BlueFoxCamera(
+                device_index=dev_idx,
+                auto_exposure=True,
+                max_exposure_us=150000,
+                software_wb=True,
+            )
+            if not self.cap.isOpened():
+                print(f"[ERROR] Could not open mvBlueFOX camera index {dev_idx}. Close wxPropView first!")
+                return False
+            self.current_camera_id = camera_id
+            ret, sample = self.cap.read()
+            if ret and sample is not None:
+                print(f"[CAMERA] Connected mvBlueFOX native: {sample.shape[1]}x{sample.shape[0]}")
+            return True
+
+        if isinstance(source, int) and os.name == "nt":
+            self.cap = cv2.VideoCapture(source, cv2.CAP_DSHOW)
+        else:
+            self.cap = cv2.VideoCapture(source)
         self.cap.set(cv2.CAP_PROP_FRAME_WIDTH, 1280)
         self.cap.set(cv2.CAP_PROP_FRAME_HEIGHT, 720)
-        
+
         if not self.cap.isOpened():
             print(f"[ERROR] Could not open Camera {camera_id} (Source: {source})")
             return False
-            
+
         self.current_camera_id = camera_id
         # Let the new sensor adjust to the light
         time.sleep(0.5)
-        
+
         w = int(self.cap.get(cv2.CAP_PROP_FRAME_WIDTH))
         h = int(self.cap.get(cv2.CAP_PROP_FRAME_HEIGHT))
         print(f"[CAMERA] Connected: {w}x{h}")
@@ -209,7 +230,7 @@ class LocalScannerApp:
         else:
             print("AI Model: NOT LOADED — Run train_model.py first!")
 
-        print("Press [Q] to quit at any time.\n")
+        print("Controls: [Q] Quit | [A] Auto/Manual Exp | [+/-] Exposure | [W] True-Color WB\n")
         self._run_loop()
 
     def _run_loop(self):
@@ -218,6 +239,10 @@ class LocalScannerApp:
             if not ret or frame is None:
                 time.sleep(0.05)
                 continue
+
+            # Scale 5MP BlueFox frames down cleanly for responsive UI & 400px ROI box
+            if frame.shape[1] > 1400:
+                frame = cv2.resize(frame, (1280, 960))
 
             if self.phase == "SCANNING":
                 display = self._phase_scanning(frame)
@@ -235,6 +260,15 @@ class LocalScannerApp:
             key = cv2.waitKey(1) & 0xFF
             if key == ord('q'):
                 break
+            elif isinstance(self.cap, BlueFoxCamera):
+                if key == ord('a'):
+                    self.cap.set_auto_exposure(not self.cap.auto_exposure)
+                elif key in (ord('+'), ord('=')):
+                    self.cap.adjust_exposure(20000)
+                elif key in (ord('-'), ord('_')):
+                    self.cap.adjust_exposure(-20000)
+                elif key == ord('w'):
+                    self.cap.software_wb = not self.cap.software_wb
 
         self.cap.release()
         cv2.destroyAllWindows()

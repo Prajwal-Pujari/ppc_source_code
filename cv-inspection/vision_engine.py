@@ -1,0 +1,848 @@
+"""
+PPC / AQS Optical Vision & AI Training Engine (Stateless Microservice)
+====================================================================
+Pure camera acquisition, real-time AI inference, dataset capture, and GPU training API.
+All business persistence (NFC workers, shift logs, inspection records, NC interlocks,
+higher-authority clearances, and repeat-scan audit history) lives exclusively in the
+Dockerized Java Spring Boot + PostgreSQL MES backend.
+
+Runs in two modes automatically:
+  1. Shop-Floor Camera Station (Windows/Linux with mvBlueFOX-MLC205C, USB, or 4-Cam IP):
+     python vision_engine.py --port 8050 --camera bluefox:0
+  2. Remote GPU Training Server (TARS RTX 5060 Ti, Ubuntu 24.04):
+     python vision_engine.py --port 8050 --camera none
+"""
+from __future__ import annotations
+
+import argparse
+import base64
+import io
+import os
+import threading
+import time
+import zipfile
+from datetime import datetime
+from typing import Any, Dict, List, Optional
+
+import cv2
+import numpy as np
+import torch
+from fastapi import FastAPI, File, HTTPException, Query, UploadFile
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import FileResponse, StreamingResponse
+from pydantic import BaseModel
+
+from ai_classifier import HoleClassifier
+from bluefox_camera import open_camera_auto
+from train_model import (
+    DATASET_DIR,
+    MODEL_DIR,
+    MODEL_PATH,
+    ONNX_PATH,
+    PART_REFERENCE_DIR,
+    TRAINABLE_CLASSES,
+    run_training,
+    scan_dataset,
+)
+
+# Optional Data Matrix decoder (pylibdmtx)
+try:
+    from pylibdmtx.pylibdmtx import decode as dm_decode
+    HAS_DMTX = True
+except Exception:
+    dm_decode = None
+    HAS_DMTX = False
+
+VALID_DATASET_CLASSES = set(TRAINABLE_CLASSES) | {PART_REFERENCE_DIR}
+
+
+# ---------------------------------------------------------------------------
+# Camera & Live Inference Worker
+# ---------------------------------------------------------------------------
+class OpticalPipeline:
+    """Thread-safe camera grabber + live AI classifier + Part Identity Anti-Spoof."""
+
+    def __init__(self, initial_source: str = "bluefox:0", crop_box_size: int = 960):
+        self.source: str = initial_source
+        self.crop_box_size: int = crop_box_size
+        self.auto_exposure: bool = True
+        self.exposure_us: int = 60000
+        self.auto_wb: bool = True
+
+        self.cap: Any = None
+        self.connected: bool = False
+        self.camera_label: str = "Disconnected"
+        self.resolution: List[int] = [0, 0]
+        self.fps: float = 0.0
+        self.last_error: Optional[str] = None
+
+        self._lock = threading.Lock()
+        self._frame: Optional[np.ndarray] = None
+        self._running = True
+        self._reconnect_flag = threading.Event()
+
+        self.classifier = HoleClassifier(
+            model_path=MODEL_PATH,
+            onnx_path=ONNX_PATH,
+            prefer_onnx_on_cpu=True,
+        )
+
+        self._live_state: Dict[str, Any] = {
+            "class_name": "background",
+            "confidence": 0.0,
+            "all_probs": {},
+            "is_hole": False,
+            "is_threaded": False,
+            "is_wrong_part": False,
+            "part_identity": {
+                "enabled": False,
+                "is_verified": True,
+                "similarity": 1.0,
+                "threshold": 0.78,
+                "status_label": "REFERENCE_NOT_CONFIGURED",
+            },
+            "data_matrix": None,
+            "data_matrix_ts": 0.0,
+            "inference_ms": 0.0,
+            "timestamp": time.time(),
+        }
+
+        self._qr_detector = cv2.QRCodeDetector()
+        self._last_dm_value: Optional[str] = None
+        self._last_dm_ts: float = 0.0
+
+        self._grab_thread = threading.Thread(target=self._capture_loop, daemon=True)
+        self._ai_thread = threading.Thread(target=self._inference_loop, daemon=True)
+        self._dm_thread = threading.Thread(target=self._barcode_loop, daemon=True)
+        self._grab_thread.start()
+        self._ai_thread.start()
+        self._dm_thread.start()
+
+    def _release_cap(self):
+        if self.cap is not None:
+            try:
+                self.cap.release()
+            except Exception:
+                pass
+            self.cap = None
+        self.connected = False
+
+    def _open_source(self):
+        self._release_cap()
+        src = (self.source or "none").strip()
+        if src.lower() in ("none", "off", ""):
+            self.camera_label = "Training Server Mode (No Camera)"
+            self.last_error = None
+            return
+
+        try:
+            cap = open_camera_auto(
+                src,
+                auto_exposure=self.auto_exposure,
+                exposure_us=self.exposure_us,
+                auto_wb=self.auto_wb,
+            )
+            if cap is not None and cap.isOpened():
+                self.cap = cap
+                self.connected = True
+                self.last_error = None
+                if src.lower().startswith("bluefox"):
+                    self.camera_label = f"Matrix Vision mvBlueFOX ({src})"
+                elif src.isdigit():
+                    self.camera_label = f"USB Camera #{src}"
+                else:
+                    self.camera_label = f"Network Stream ({src})"
+            else:
+                self.connected = False
+                self.camera_label = f"Unavailable ({src})"
+                self.last_error = f"Could not open camera source '{src}'. Close wxPropView if using mvBlueFOX."
+        except Exception as exc:
+            self.connected = False
+            self.camera_label = f"Error ({src})"
+            self.last_error = str(exc)
+
+    def configure(
+        self,
+        source: Optional[str] = None,
+        auto_exposure: Optional[bool] = None,
+        exposure_us: Optional[int] = None,
+        auto_wb: Optional[bool] = None,
+        crop_box_size: Optional[int] = None,
+    ):
+        need_reopen = False
+        if source is not None and source.strip() != self.source:
+            self.source = source.strip()
+            need_reopen = True
+        if auto_exposure is not None:
+            self.auto_exposure = bool(auto_exposure)
+        if exposure_us is not None:
+            self.exposure_us = max(1000, min(500000, int(exposure_us)))
+        if auto_wb is not None:
+            self.auto_wb = bool(auto_wb)
+        if crop_box_size is not None:
+            self.crop_box_size = max(240, min(1800, int(crop_box_size)))
+
+        # Apply live exposure/WB on BlueFoxCamera if already open
+        if not need_reopen and self.cap is not None:
+            if hasattr(self.cap, "set_auto_exposure"):
+                try:
+                    self.cap.set_auto_exposure(self.auto_exposure)
+                    if not self.auto_exposure and hasattr(self.cap, "set_exposure"):
+                        self.cap.set_exposure(self.exposure_us)
+                    if hasattr(self.cap, "software_wb"):
+                        self.cap.software_wb = self.auto_wb
+                except Exception:
+                    need_reopen = True
+            else:
+                need_reopen = True
+
+        if need_reopen:
+            self._reconnect_flag.set()
+
+    def _capture_loop(self):
+        self._open_source()
+        frame_count = 0
+        t0 = time.time()
+
+        while self._running:
+            if self._reconnect_flag.is_set():
+                self._reconnect_flag.clear()
+                self._open_source()
+                frame_count = 0
+                t0 = time.time()
+
+            if not self.connected or self.cap is None:
+                time.sleep(0.25)
+                continue
+
+            try:
+                ok, frame = self.cap.read()
+                if ok and frame is not None and frame.size > 0:
+                    h, w = frame.shape[:2]
+                    with self._lock:
+                        self._frame = frame
+                        self.resolution = [w, h]
+                    frame_count += 1
+                    dt = time.time() - t0
+                    if dt >= 1.0:
+                        self.fps = round(frame_count / dt, 1)
+                        frame_count = 0
+                        t0 = time.time()
+                else:
+                    time.sleep(0.03)
+            except Exception as exc:
+                self.last_error = str(exc)
+                self.connected = False
+                time.sleep(0.5)
+
+    def _barcode_loop(self):
+        """Dedicated fast 2D Data Matrix + QR Code detector for zero-click part auto-start."""
+        while self._running:
+            frame = self.get_frame()
+            if frame is None:
+                time.sleep(0.25)
+                continue
+
+            found_code: Optional[str] = None
+            try:
+                h, w = frame.shape[:2]
+                scale = min(1.0, 900.0 / max(w, 1))
+                small = cv2.resize(frame, (int(w * scale), int(h * scale)), interpolation=cv2.INTER_AREA)
+                gray = cv2.cvtColor(small, cv2.COLOR_BGR2GRAY)
+
+                # 1. Try 2D Data Matrix via pylibdmtx
+                if HAS_DMTX and dm_decode is not None:
+                    decoded = dm_decode(gray, timeout=140, max_count=1)
+                    if decoded:
+                        val = decoded[0].data.decode("utf-8", errors="ignore").strip()
+                        if val:
+                            found_code = val
+
+                # 2. Fallback to OpenCV QR code detector (supports QR traveler labels too)
+                if not found_code:
+                    qr_text, _, _ = self._qr_detector.detectAndDecode(gray)
+                    if qr_text and qr_text.strip():
+                        found_code = qr_text.strip()
+            except Exception:
+                pass
+
+            now = time.time()
+            with self._lock:
+                if found_code:
+                    self._last_dm_value = found_code
+                    self._last_dm_ts = now
+                elif now - self._last_dm_ts > 3.5:
+                    # Expire old code once part is removed so the next part triggers cleanly
+                    self._last_dm_value = None
+
+            time.sleep(0.18)
+
+    def _inference_loop(self):
+        while self._running:
+            frame = self.get_frame()
+            if frame is None:
+                time.sleep(0.15)
+                continue
+
+            t0 = time.perf_counter()
+            res = self.classifier.classify(
+                frame, crop_center=True, crop_box_size=self.crop_box_size
+            )
+            part_ver = self.classifier.verify_part_identity(frame)
+            inf_ms = round((time.perf_counter() - t0) * 1000.0, 1)
+
+            with self._lock:
+                self._live_state = {
+                    "class_name": res.class_name,
+                    "confidence": round(res.confidence, 4),
+                    "all_probs": {k: round(v, 4) for k, v in res.all_probs.items()},
+                    "is_hole": res.is_hole,
+                    "is_threaded": res.is_threaded,
+                    "is_wrong_part": res.is_wrong_part,
+                    "part_identity": {
+                        "enabled": part_ver.enabled,
+                        "is_verified": part_ver.is_verified,
+                        "similarity": part_ver.similarity,
+                        "threshold": part_ver.threshold,
+                        "status_label": part_ver.status_label,
+                    },
+                    "data_matrix": self._last_dm_value,
+                    "data_matrix_ts": self._last_dm_ts,
+                    "inference_ms": inf_ms,
+                    "timestamp": time.time(),
+                }
+
+            time.sleep(0.06)
+
+    def get_frame(self) -> Optional[np.ndarray]:
+        with self._lock:
+            return None if self._frame is None else self._frame.copy()
+
+    def get_roi_crop(self, frame: np.ndarray) -> np.ndarray:
+        h, w = frame.shape[:2]
+        cx, cy = w // 2, h // 2
+        half = min(self.crop_box_size // 2, h // 2, w // 2)
+        return frame[cy - half : cy + half, cx - half : cx + half].copy()
+
+    def get_live_state(self) -> Dict[str, Any]:
+        with self._lock:
+            state = dict(self._live_state)
+        state["camera"] = {
+            "connected": self.connected,
+            "source": self.source,
+            "label": self.camera_label,
+            "resolution": self.resolution,
+            "fps": self.fps,
+            "auto_exposure": self.auto_exposure,
+            "exposure_us": self.exposure_us,
+            "auto_wb": self.auto_wb,
+            "crop_box_size": self.crop_box_size,
+            "last_error": self.last_error,
+        }
+        state["model"] = self.classifier.get_metadata()
+        return state
+
+    def shutdown(self):
+        self._running = False
+        self._release_cap()
+
+
+# ---------------------------------------------------------------------------
+# Background GPU Training Controller
+# ---------------------------------------------------------------------------
+class TrainingController:
+    def __init__(self, pipeline: OpticalPipeline):
+        self.pipeline = pipeline
+        self._lock = threading.Lock()
+        self._stop_event = threading.Event()
+        self._thread: Optional[threading.Thread] = None
+        self._state: Dict[str, Any] = {
+            "status": "IDLE",
+            "error": None,
+            "current_epoch": 0,
+            "total_epochs": 0,
+            "batch_progress": 0.0,
+            "best_val_acc": 0.0,
+            "best_epoch": 0,
+            "history": [],
+            "confusion_matrix": [],
+            "per_class_metrics": [],
+            "augmented_samples": [],
+            "val_gallery": [],
+            "gradcam_samples": [],
+            "part_fingerprint": {"enabled": False},
+            "onnx_exported": False,
+            "log_lines": [],
+        }
+
+    def is_running(self) -> bool:
+        return self._thread is not None and self._thread.is_alive()
+
+    def get_status(self) -> Dict[str, Any]:
+        with self._lock:
+            data = dict(self._state)
+        data["gpu"] = self.get_gpu_info()
+        data["dataset"] = scan_dataset(DATASET_DIR)
+        data["model"] = self.pipeline.classifier.get_metadata()
+        return data
+
+    @staticmethod
+    def get_gpu_info() -> Dict[str, Any]:
+        cuda_ok = torch.cuda.is_available()
+        if cuda_ok:
+            props = torch.cuda.get_device_properties(0)
+            return {
+                "cuda_available": True,
+                "device_name": torch.cuda.get_device_name(0),
+                "vram_total_gb": round(props.total_memory / (1024 ** 3), 2),
+                "vram_used_gb": round(torch.cuda.memory_allocated(0) / (1024 ** 3), 2),
+                "cuda_version": torch.version.cuda or "unknown",
+                "pytorch_version": torch.__version__,
+            }
+        return {
+            "cuda_available": False,
+            "device_name": "CPU",
+            "vram_total_gb": 0.0,
+            "vram_used_gb": 0.0,
+            "cuda_version": None,
+            "pytorch_version": torch.__version__,
+        }
+
+    def start(
+        self,
+        arch: str = "efficientnet_b2",
+        image_size: int = 320,
+        epochs: int = 25,
+        batch_size: int = 32,
+        learning_rate: float = 0.0008,
+    ) -> Dict[str, Any]:
+        if self.is_running():
+            raise HTTPException(status_code=409, detail="Training job is already running.")
+
+        self._stop_event.clear()
+
+        def on_update(new_state: Dict[str, Any]):
+            with self._lock:
+                self._state = new_state
+
+        def worker():
+            try:
+                final_state = run_training(
+                    arch=arch,
+                    image_size=image_size,
+                    epochs=epochs,
+                    batch_size=batch_size,
+                    learning_rate=learning_rate,
+                    dataset_dir=DATASET_DIR,
+                    state_callback=on_update,
+                    stop_event=self._stop_event,
+                )
+                with self._lock:
+                    self._state = final_state
+                if final_state.get("status") in ("COMPLETED", "STOPPED"):
+                    self.pipeline.classifier.reload()
+            except Exception as exc:
+                with self._lock:
+                    self._state["status"] = "ERROR"
+                    self._state["error"] = str(exc)
+
+        self._thread = threading.Thread(target=worker, daemon=True)
+        self._thread.start()
+        return {"started": True, "arch": arch, "image_size": image_size, "epochs": epochs}
+
+    def stop(self) -> Dict[str, Any]:
+        if not self.is_running():
+            return {"stopped": False, "message": "No training job is currently running."}
+        self._stop_event.set()
+        return {"stopped": True, "message": "Stop signal sent; finishing current epoch safely."}
+
+
+# ---------------------------------------------------------------------------
+# FastAPI App & Routes (100% Stateless JSON/MJPEG — Zero SQLite, Zero HTML)
+# ---------------------------------------------------------------------------
+app = FastAPI(
+    title="PPC Optical Vision & AI Training Engine",
+    version="2.0.0",
+)
+
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["*"],
+    allow_credentials=True,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
+
+INITIAL_CAM = os.environ.get("VISION_CAMERA_SOURCE", "bluefox:0")
+pipeline = OpticalPipeline(initial_source=INITIAL_CAM)
+trainer = TrainingController(pipeline)
+
+
+class CameraConfigRequest(BaseModel):
+    source: Optional[str] = None
+    auto_exposure: Optional[bool] = None
+    exposure_us: Optional[int] = None
+    auto_wb: Optional[bool] = None
+    crop_box_size: Optional[int] = None
+
+
+class CaptureRequest(BaseModel):
+    class_name: str
+    count: int = 1
+    interval_ms: int = 180
+
+
+class TrainStartRequest(BaseModel):
+    arch: str = "efficientnet_b2"
+    image_size: int = 320
+    epochs: int = 25
+    batch_size: int = 32
+    learning_rate: float = 0.0008
+
+
+def _encode_jpeg_b64(bgr: np.ndarray, max_dim: int = 960, quality: int = 82) -> str:
+    h, w = bgr.shape[:2]
+    if max(h, w) > max_dim:
+        scale = max_dim / float(max(h, w))
+        bgr = cv2.resize(bgr, (int(w * scale), int(h * scale)), interpolation=cv2.INTER_AREA)
+    ok, buf = cv2.imencode(".jpg", bgr, [int(cv2.IMWRITE_JPEG_QUALITY), quality])
+    if not ok:
+        return ""
+    return "data:image/jpeg;base64," + base64.b64encode(buf.tobytes()).decode("ascii")
+
+
+@app.get("/api/health")
+def health():
+    return {
+        "status": "ok",
+        "service": "ppc-vision-engine",
+        "camera_connected": pipeline.connected,
+        "camera_label": pipeline.camera_label,
+        "model_loaded": pipeline.classifier.is_loaded,
+        "gpu": trainer.get_gpu_info(),
+    }
+
+
+@app.get("/api/ai/live")
+def ai_live():
+    return pipeline.get_live_state()
+
+
+@app.post("/api/ai/snapshot")
+def ai_snapshot():
+    """Capture crisp current full-frame + ROI crop + instant AI evaluation for MES PostgreSQL storage."""
+    frame = pipeline.get_frame()
+    if frame is None:
+        raise HTTPException(status_code=503, detail="Camera is not streaming frames.")
+
+    res = pipeline.classifier.classify(frame, crop_center=True, crop_box_size=pipeline.crop_box_size)
+    part_ver = pipeline.classifier.verify_part_identity(frame)
+    roi = pipeline.get_roi_crop(frame)
+
+    return {
+        "captured_at": datetime.utcnow().isoformat() + "Z",
+        "full_image_b64": _encode_jpeg_b64(frame, max_dim=960, quality=80),
+        "roi_image_b64": _encode_jpeg_b64(roi, max_dim=360, quality=86),
+        "class_name": res.class_name,
+        "confidence": round(res.confidence, 4),
+        "all_probs": {k: round(v, 4) for k, v in res.all_probs.items()},
+        "is_wrong_part": res.is_wrong_part,
+        "part_identity": {
+            "enabled": part_ver.enabled,
+            "is_verified": part_ver.is_verified,
+            "similarity": part_ver.similarity,
+            "threshold": part_ver.threshold,
+            "status_label": part_ver.status_label,
+        },
+        "data_matrix": pipeline.get_live_state().get("data_matrix"),
+    }
+
+
+@app.post("/api/camera/config")
+def update_camera_config(req: CameraConfigRequest):
+    pipeline.configure(
+        source=req.source,
+        auto_exposure=req.auto_exposure,
+        exposure_us=req.exposure_us,
+        auto_wb=req.auto_wb,
+        crop_box_size=req.crop_box_size,
+    )
+    time.sleep(0.2)
+    return pipeline.get_live_state()["camera"]
+
+
+@app.get("/api/stream")
+def video_stream(quality: int = Query(80, ge=40, le=95)):
+    """Clean, unannotated MJPEG stream so the React HUD renders precision vector overlays."""
+
+    def generate():
+        placeholder = np.full((540, 960, 3), (20, 19, 17), dtype=np.uint8)
+        cv2.putText(
+            placeholder,
+            "OPTICAL SENSOR STANDBY",
+            (310, 260),
+            cv2.FONT_HERSHEY_SIMPLEX,
+            0.8,
+            (180, 170, 155),
+            1,
+            cv2.LINE_AA,
+        )
+        cv2.putText(
+            placeholder,
+            "Connect mvBlueFOX or configure camera source",
+            (270, 295),
+            cv2.FONT_HERSHEY_SIMPLEX,
+            0.55,
+            (120, 114, 106),
+            1,
+            cv2.LINE_AA,
+        )
+
+        while True:
+            frame = pipeline.get_frame()
+            if frame is None:
+                out = placeholder
+                time.sleep(0.2)
+            else:
+                h, w = frame.shape[:2]
+                if w > 1280:
+                    scale = 1280.0 / float(w)
+                    out = cv2.resize(frame, (1280, int(h * scale)), interpolation=cv2.INTER_AREA)
+                else:
+                    out = frame
+
+            ok, buf = cv2.imencode(".jpg", out, [int(cv2.IMWRITE_JPEG_QUALITY), quality])
+            if ok:
+                yield (
+                    b"--frame\r\n"
+                    b"Content-Type: image/jpeg\r\n\r\n" + buf.tobytes() + b"\r\n"
+                )
+            time.sleep(0.033)
+
+    return StreamingResponse(generate(), media_type="multipart/x-mixed-replace; boundary=frame")
+
+
+# ---------------------------------------------------------------------------
+# Dataset Capture, Curation & Cross-Machine Sync (Local Camera <-> TARS GPU)
+# ---------------------------------------------------------------------------
+@app.get("/api/dataset/stats")
+def dataset_stats():
+    scan = scan_dataset(DATASET_DIR)
+    return {
+        "counts": scan["counts"],
+        "active_classes": scan["active_classes"],
+        "total_trainable": sum(scan["counts"].get(c, 0) for c in TRAINABLE_CLASSES),
+        "part_reference_count": scan["counts"].get(PART_REFERENCE_DIR, 0),
+        "classes": TRAINABLE_CLASSES + [PART_REFERENCE_DIR],
+    }
+
+
+@app.get("/api/dataset/samples/{class_name}")
+def dataset_samples(class_name: str, limit: int = Query(48, ge=1, le=200)):
+    if class_name not in VALID_DATASET_CLASSES:
+        raise HTTPException(status_code=400, detail=f"Invalid class: {class_name}")
+    folder = os.path.join(DATASET_DIR, class_name)
+    if not os.path.isdir(folder):
+        return {"class_name": class_name, "total": 0, "samples": []}
+
+    files = sorted(
+        (f for f in os.listdir(folder) if f.lower().endswith((".jpg", ".jpeg", ".png", ".bmp"))),
+        reverse=True,
+    )
+    items = []
+    for fname in files[:limit]:
+        fpath = os.path.join(folder, fname)
+        img = cv2.imread(fpath)
+        if img is None:
+            continue
+        items.append(
+            {
+                "filename": fname,
+                "class_name": class_name,
+                "thumbnail": _encode_jpeg_b64(img, max_dim=320, quality=85),
+            }
+        )
+    return {"class_name": class_name, "total": len(files), "samples": items}
+
+
+@app.post("/api/dataset/capture")
+def dataset_capture(req: CaptureRequest):
+    if req.class_name not in VALID_DATASET_CLASSES:
+        raise HTTPException(status_code=400, detail=f"Invalid class: {req.class_name}")
+
+    folder = os.path.join(DATASET_DIR, req.class_name)
+    os.makedirs(folder, exist_ok=True)
+    count = max(1, min(30, req.count))
+    saved = []
+
+    for i in range(count):
+        frame = pipeline.get_frame()
+        if frame is None:
+            raise HTTPException(status_code=503, detail="Camera is not streaming frames.")
+
+        # Full-frame for Part Reference Anti-Spoof; precision center ROI crop for feature classes
+        img_to_save = frame if req.class_name == PART_REFERENCE_DIR else pipeline.get_roi_crop(frame)
+        ts = datetime.now().strftime("%Y%m%d_%H%M%S_%f")[:-3]
+        fname = f"{req.class_name}_{ts}_{i:02d}.jpg"
+        fpath = os.path.join(folder, fname)
+        cv2.imwrite(fpath, img_to_save, [int(cv2.IMWRITE_JPEG_QUALITY), 95])
+        saved.append(fname)
+
+        if i < count - 1:
+            time.sleep(max(0.05, req.interval_ms / 1000.0))
+
+    return {"saved": saved, "count": len(saved), "stats": dataset_stats()}
+
+
+@app.post("/api/dataset/upload/{class_name}")
+async def dataset_upload(class_name: str, files: List[UploadFile] = File(...)):
+    if class_name not in VALID_DATASET_CLASSES:
+        raise HTTPException(status_code=400, detail=f"Invalid class: {class_name}")
+
+    folder = os.path.join(DATASET_DIR, class_name)
+    os.makedirs(folder, exist_ok=True)
+    saved = []
+    for uf in files:
+        raw = await uf.read()
+        arr = np.frombuffer(raw, np.uint8)
+        img = cv2.imdecode(arr, cv2.IMREAD_COLOR)
+        if img is None:
+            continue
+        ts = datetime.now().strftime("%Y%m%d_%H%M%S_%f")[:-3]
+        fname = f"upload_{ts}_{os.path.basename(uf.filename or 'img.jpg')}"
+        if not fname.lower().endswith((".jpg", ".jpeg", ".png")):
+            fname += ".jpg"
+        cv2.imwrite(os.path.join(folder, fname), img, [int(cv2.IMWRITE_JPEG_QUALITY), 95])
+        saved.append(fname)
+
+    return {"saved": saved, "count": len(saved), "stats": dataset_stats()}
+
+
+@app.delete("/api/dataset/sample/{class_name}/{filename}")
+def dataset_delete_sample(class_name: str, filename: str):
+    if class_name not in VALID_DATASET_CLASSES:
+        raise HTTPException(status_code=400, detail=f"Invalid class: {class_name}")
+    safe_name = os.path.basename(filename)
+    fpath = os.path.join(DATASET_DIR, class_name, safe_name)
+    if not os.path.isfile(fpath):
+        raise HTTPException(status_code=404, detail="Sample not found")
+    os.remove(fpath)
+    return {"deleted": safe_name, "stats": dataset_stats()}
+
+
+@app.get("/api/dataset/export-zip")
+def export_dataset_zip():
+    """Export entire dataset/ as a zip archive for 1-click upload to TARS GPU server."""
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
+        for cls in VALID_DATASET_CLASSES:
+            folder = os.path.join(DATASET_DIR, cls)
+            if not os.path.isdir(folder):
+                continue
+            for fname in os.listdir(folder):
+                fpath = os.path.join(folder, fname)
+                if os.path.isfile(fpath) and fname.lower().endswith((".jpg", ".jpeg", ".png")):
+                    zf.write(fpath, arcname=f"{cls}/{fname}")
+    buf.seek(0)
+    return StreamingResponse(
+        buf,
+        media_type="application/zip",
+        headers={"Content-Disposition": "attachment; filename=sabre_dataset.zip"},
+    )
+
+
+@app.post("/api/dataset/import-zip")
+async def import_dataset_zip(file: UploadFile = File(...)):
+    """Import a dataset zip archive onto TARS GPU server before training."""
+    raw = await file.read()
+    extracted = 0
+    with zipfile.ZipFile(io.BytesIO(raw), "r") as zf:
+        for member in zf.namelist():
+            parts = member.replace("\\", "/").strip("/").split("/")
+            if len(parts) != 2:
+                continue
+            cls, fname = parts
+            if cls not in VALID_DATASET_CLASSES or not fname.lower().endswith((".jpg", ".jpeg", ".png")):
+                continue
+            folder = os.path.join(DATASET_DIR, cls)
+            os.makedirs(folder, exist_ok=True)
+            with open(os.path.join(folder, os.path.basename(fname)), "wb") as out:
+                out.write(zf.read(member))
+            extracted += 1
+    return {"extracted": extracted, "stats": dataset_stats()}
+
+
+# ---------------------------------------------------------------------------
+# GPU Training & Model Distribution (TARS RTX 5060 Ti -> IdeaPad ONNX)
+# ---------------------------------------------------------------------------
+@app.get("/api/training/status")
+def training_status():
+    return trainer.get_status()
+
+
+@app.post("/api/training/start")
+def training_start(req: TrainStartRequest):
+    return trainer.start(
+        arch=req.arch,
+        image_size=req.image_size,
+        epochs=req.epochs,
+        batch_size=req.batch_size,
+        learning_rate=req.learning_rate,
+    )
+
+
+@app.post("/api/training/stop")
+def training_stop():
+    return trainer.stop()
+
+
+@app.post("/api/models/reload")
+def reload_model():
+    ok = pipeline.classifier.reload()
+    return {"reloaded": ok, "model": pipeline.classifier.get_metadata()}
+
+
+@app.get("/api/models/download/{filename}")
+def download_model(filename: str):
+    allowed = {"best_model.pth", "best_model.onnx", "model_meta.json"}
+    if filename not in allowed:
+        raise HTTPException(status_code=400, detail="Invalid model artifact name.")
+    path = os.path.join(MODEL_DIR, filename)
+    if not os.path.isfile(path):
+        raise HTTPException(status_code=404, detail=f"{filename} not found.")
+    return FileResponse(path, filename=filename)
+
+
+@app.post("/api/models/upload")
+async def upload_model(file: UploadFile = File(...)):
+    """Upload trained best_model.pth or best_model.onnx from TARS onto local station and hot-reload."""
+    allowed = {"best_model.pth", "best_model.onnx", "model_meta.json"}
+    fname = os.path.basename(file.filename or "")
+    if fname not in allowed:
+        raise HTTPException(status_code=400, detail="Filename must be best_model.pth, best_model.onnx, or model_meta.json")
+    os.makedirs(MODEL_DIR, exist_ok=True)
+    raw = await file.read()
+    with open(os.path.join(MODEL_DIR, fname), "wb") as out:
+        out.write(raw)
+    reloaded = pipeline.classifier.reload() if fname in ("best_model.pth", "best_model.onnx") else False
+    return {"uploaded": fname, "size_bytes": len(raw), "reloaded": reloaded, "model": pipeline.classifier.get_metadata()}
+
+
+if __name__ == "__main__":
+    import uvicorn
+
+    parser = argparse.ArgumentParser(description="PPC Optical Vision & AI Training Engine")
+    parser.add_argument("--host", default="0.0.0.0")
+    parser.add_argument("--port", type=int, default=int(os.environ.get("PORT", "8050")))
+    parser.add_argument("--camera", default=os.environ.get("VISION_CAMERA_SOURCE", "bluefox:0"))
+    args = parser.parse_args()
+
+    if args.camera != pipeline.source:
+        pipeline.configure(source=args.camera)
+
+    print(f"\n  PPC Optical Vision & AI Training Engine -> http://{args.host}:{args.port}")
+    print(f"  Camera Source: {args.camera} | GPU: {trainer.get_gpu_info()['device_name']}\n")
+    try:
+        uvicorn.run(app, host=args.host, port=args.port, log_level="warning")
+    finally:
+        pipeline.shutdown()
