@@ -275,10 +275,13 @@ class OpticalPipeline:
 
     def _barcode_loop(self):
         """
-        Multi-pass 2D Data Matrix + QR decoder tuned for cast-iron / laser-etched DPM codes.
-        Active in 'both' (default) and 'camera' modes; idle only in 'scanner'-only mode.
+        Multi-pass 2D Data Matrix + QR decoder matching the proven local_scanner.py pipeline:
+          Pass 1: Center ROI linear contrast (alpha=1.5) — clean finder edges (no CLAHE noise)
+          Pass 2: Center ROI raw grayscale — best for bright/printed labels
+          Pass 3: Center ROI morphological close + Otsu — connects dot-peen DPM dots on cast metal
+          Pass 4: Full-frame shrink=2 linear contrast — catches off-center codes fast
         """
-        clahe = cv2.createCLAHE(clipLimit=2.8, tileGridSize=(8, 8))
+        morph_kernel = cv2.getStructuringElement(cv2.MORPH_RECT, (3, 3))
         while self._running:
             if self.barcode_mode == "scanner":
                 now = time.time()
@@ -295,26 +298,39 @@ class OpticalPipeline:
 
             found_code: Optional[str] = None
             try:
-                # Pass 1: Center ROI crop (highest resolution for small 2D Data Matrix on metal)
                 roi = self.get_roi_crop(frame)
-                roi_small = cv2.resize(roi, (560, 560), interpolation=cv2.INTER_AREA) if roi.shape[1] > 560 else roi
-                roi_gray = clahe.apply(cv2.cvtColor(roi_small, cv2.COLOR_BGR2GRAY))
+                roi_small = cv2.resize(roi, (520, 520), interpolation=cv2.INTER_AREA) if roi.shape[1] > 520 else roi
+                roi_gray = cv2.cvtColor(roi_small, cv2.COLOR_BGR2GRAY)
 
                 if HAS_DMTX and dm_decode is not None:
-                    decoded = dm_decode(roi_gray, timeout=260, max_count=1)
+                    # Pass 1: Proven linear contrast stretch (exact local_scanner.py recipe)
+                    roi_contrast = cv2.convertScaleAbs(roi_gray, alpha=1.5, beta=0)
+                    decoded = dm_decode(roi_contrast, timeout=220, max_count=1)
+
+                    # Pass 2: Raw grayscale (for high-brightness stickers / screens)
                     if not decoded:
-                        # Pass 2: Full-frame downscaled CLAHE for off-center Data Matrix
+                        decoded = dm_decode(roi_gray, timeout=180, max_count=1)
+
+                    # Pass 3: Dot-peen DPM morphological close + Otsu binary
+                    if not decoded:
+                        blurred = cv2.GaussianBlur(roi_gray, (3, 3), 0)
+                        _, otsu = cv2.threshold(blurred, 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU)
+                        closed = cv2.morphologyEx(otsu, cv2.MORPH_CLOSE, morph_kernel)
+                        decoded = dm_decode(closed, timeout=180, max_count=1)
+
+                    # Pass 4: Full-frame shrink=2 for codes slightly outside the center reticle
+                    if not decoded:
                         h, w = frame.shape[:2]
                         scale = min(1.0, 960.0 / max(w, 1))
                         full_small = cv2.resize(frame, (int(w * scale), int(h * scale)), interpolation=cv2.INTER_AREA)
-                        full_gray = clahe.apply(cv2.cvtColor(full_small, cv2.COLOR_BGR2GRAY))
-                        decoded = dm_decode(full_gray, timeout=260, max_count=1)
+                        full_gray = cv2.convertScaleAbs(cv2.cvtColor(full_small, cv2.COLOR_BGR2GRAY), alpha=1.5, beta=0)
+                        decoded = dm_decode(full_gray, timeout=220, max_count=1, shrink=2)
+
                     if decoded:
                         val = decoded[0].data.decode("utf-8", errors="ignore").strip()
                         if val:
                             found_code = val
 
-                # Fallback to OpenCV QR code detector
                 if not found_code:
                     qr_text, _, _ = self._qr_detector.detectAndDecode(roi_gray)
                     if qr_text and qr_text.strip():
@@ -327,10 +343,11 @@ class OpticalPipeline:
                 if found_code:
                     self._last_dm_value = found_code
                     self._last_dm_ts = now
-                elif now - self._last_dm_ts > 3.5:
+                    print(f"  [2D-DM] Decoded: {found_code}")
+                elif now - self._last_dm_ts > 4.0:
                     self._last_dm_value = None
 
-            time.sleep(0.15)
+            time.sleep(0.12)
 
     def _inference_loop(self):
         while self._running:
