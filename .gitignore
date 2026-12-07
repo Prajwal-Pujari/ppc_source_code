@@ -21,3 +21,6 @@ desktop.ini
 
 # ─── Logs ───
 *.log
+
+# Host-mounted multi-year vision backup archives
+backups/

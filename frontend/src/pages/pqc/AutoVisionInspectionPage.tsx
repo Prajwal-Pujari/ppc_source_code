@@ -56,10 +56,16 @@ interface EvaluatedCheckpoint {
 
 const STATION_NAME = 'STATION-1';
 const PASS_CONF_THRESHOLD = 0.72;
-const FAIL_CONF_THRESHOLD = 0.78;
-const PASS_HOLD_MS = 1000; // 1.0s continuous AI agreement to auto-pass
-const FAIL_HOLD_MS = 1600; // 1.6s continuous AI missing detection to auto-trigger NC lock
-const STEP_TRANSITION_COOLDOWN_MS = 1100; // Brief pause so operator moves to next feature
+const FAIL_CONF_THRESHOLD = 0.80;
+const REST_SEC_KEY = 'aqs_vision_step_rest_sec';
+const PASS_HOLD_KEY = 'aqs_vision_pass_hold_ms';
+const FAIL_HOLD_KEY = 'aqs_vision_fail_hold_ms';
+
+function readStoredNumber(key: string, fallback: number): number {
+  const raw = localStorage.getItem(key);
+  const parsed = raw ? Number(raw) : NaN;
+  return Number.isFinite(parsed) ? parsed : fallback;
+}
 
 function playTone(type: 'start' | 'pass' | 'complete' | 'fail') {
   try {
@@ -96,12 +102,31 @@ export default function AutoVisionInspectionPage() {
   const setPageTitle = useUiStore((s: any) => s.setPageTitle);
   const currentUser = useAuthStore((s) => s.user);
 
-  // Autonomous Zero-Click Mode (Default ON)
+  // Autonomous Zero-Click Mode (Default ON) + Configurable Resting Period for 1-Camera Positioning
   const [autonomous, setAutonomous] = useState(true);
+  const [stepRestSec, setStepRestSec] = useState<number>(() => readStoredNumber(REST_SEC_KEY, 5));
+  const [passHoldMs, setPassHoldMs] = useState<number>(() => readStoredNumber(PASS_HOLD_KEY, 2000));
+  const [failHoldMs, setFailHoldMs] = useState<number>(() => readStoredNumber(FAIL_HOLD_KEY, 3000));
+  const [restRemainingSec, setRestRemainingSec] = useState<number>(0);
+  const [fixtureSeated, setFixtureSeated] = useState(false);
+  const [barcodeMode, setBarcodeMode] = useState<'both' | 'scanner' | 'camera'>('both');
   const [lockProgress, setLockProgress] = useState(0);
   const [lockTone, setLockTone] = useState<'pass' | 'fail' | 'idle'>('idle');
-  const [lockHint, setLockHint] = useState<string>('WAITING FOR 2D DATA MATRIX');
+  const [lockHint, setLockHint] = useState<string>('SCAN 2D BARCODE TO START');
   const [autoResetCountdown, setAutoResetCountdown] = useState<number | null>(null);
+
+  const updateStepRestSec = (sec: number) => {
+    const clean = Math.max(0, Math.min(20, Math.round(sec)));
+    setStepRestSec(clean);
+    localStorage.setItem(REST_SEC_KEY, String(clean));
+  };
+
+  const updateHoldDurations = (passMs: number, failMs: number) => {
+    setPassHoldMs(passMs);
+    setFailHoldMs(failMs);
+    localStorage.setItem(PASS_HOLD_KEY, String(passMs));
+    localStorage.setItem(FAIL_HOLD_KEY, String(failMs));
+  };
 
   const [engineUrl, setEngineUrl] = useState(getCameraEngineUrl());
   const [engineInput, setEngineInput] = useState(getCameraEngineUrl());
@@ -161,6 +186,8 @@ export default function AutoVisionInspectionPage() {
   const dmInputRef = useRef<HTMLInputElement>(null);
   const passDwellRef = useRef<{ startedAt: number | null }>({ startedAt: null });
   const failDwellRef = useRef<{ startedAt: number | null }>({ startedAt: null });
+  const fixtureStableSinceRef = useRef<number | null>(null);
+  const fixtureGraceUntilRef = useRef<number>(0);
   const stepCooldownUntilRef = useRef<number>(0);
   const lastCompletedSerialRef = useRef<{ serial: string; at: number }>({ serial: '', at: 0 });
   const isCapturingRef = useRef(false);
@@ -199,9 +226,11 @@ export default function AutoVisionInspectionPage() {
   const handleResetPart = useCallback(() => {
     passDwellRef.current.startedAt = null;
     failDwellRef.current.startedAt = null;
+    fixtureStableSinceRef.current = null;
+    setFixtureSeated(false);
     setLockProgress(0);
     setLockTone('idle');
-    setLockHint('WAITING FOR 2D DATA MATRIX');
+    setLockHint('SCAN 2D BARCODE TO START');
     setAutoResetCountdown(null);
     setActiveSerial(null);
     setDataMatrix('');
@@ -259,9 +288,16 @@ export default function AutoVisionInspectionPage() {
 
     passDwellRef.current.startedAt = null;
     failDwellRef.current.startedAt = null;
-    stepCooldownUntilRef.current = Date.now() + 700;
+    fixtureStableSinceRef.current = null;
+    // Use user-configured resting period so operator has full time to position the part under 1 camera
+    const restMs = stepRestSec * 1000;
+    fixtureGraceUntilRef.current = Date.now() + restMs;
+    stepCooldownUntilRef.current = Date.now() + restMs;
+    setRestRemainingSec(stepRestSec);
+    setFixtureSeated(false);
     setLockProgress(0);
     setLockTone('idle');
+    setLockHint(stepRestSec > 0 ? `RESTING ${stepRestSec}s — SET PART & CAMERA` : 'PLACE PART IN FIXTURE');
     setAutoResetCountdown(null);
     setActiveSerial(clean);
     setDataMatrix(clean);
@@ -269,7 +305,39 @@ export default function AutoVisionInspectionPage() {
     setCheckpoints(SABRE_CHECKPOINTS.map((spec) => ({ spec, status: 'PENDING' })));
     setActiveIndex(0);
     playTone('start');
-  }, [dataMatrix]);
+  }, [dataMatrix, stepRestSec]);
+
+  // Global Zero-Click USB HID 2D Barcode Scanner Listener (works anywhere without focusing an input!)
+  useEffect(() => {
+    let buffer = '';
+    let lastKeyTime = 0;
+
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (showNfcModal || activeLock) return;
+      const tag = (e.target as HTMLElement)?.tagName;
+      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
+
+      const now = Date.now();
+      if (now - lastKeyTime > 80) {
+        buffer = '';
+      }
+      lastKeyTime = now;
+
+      if (e.key === 'Enter') {
+        const scanned = buffer.trim();
+        buffer = '';
+        if (scanned.length >= 6 && !activeSerial) {
+          e.preventDefault();
+          handleStartPart(scanned);
+        }
+      } else if (e.key.length === 1) {
+        buffer += e.key;
+      }
+    };
+
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [showNfcModal, activeLock, activeSerial, handleStartPart]);
 
   const buildPayloadCheckpoints = (list: EvaluatedCheckpoint[]) => {
     const rows: {
@@ -398,14 +466,16 @@ export default function AutoVisionInspectionPage() {
         await refreshMesState();
       } else if (activeIndex < checkpoints.length - 1) {
         playTone('pass');
-        stepCooldownUntilRef.current = Date.now() + STEP_TRANSITION_COOLDOWN_MS;
+        const restMs = stepRestSec * 1000;
+        stepCooldownUntilRef.current = Date.now() + restMs;
+        setRestRemainingSec(stepRestSec);
         setActiveIndex(activeIndex + 1);
         setStageMessage({
           type: 'pass',
           text:
             currentSpec.id === 'THD_M6_3'
-              ? `Auto-Verified M6 Thread #3 (${Math.round(aiConf * 100)}%) — M6 #1 & #2 passed by inference. Move to next hole.`
-              : `Auto-Verified ${currentSpec.shortName} (${Math.round(aiConf * 100)}%). Move to next checkpoint.`,
+              ? `Verified M6 Thread #3 (${Math.round(aiConf * 100)}%) — M6 #1 & #2 passed by inference. Resting ${stepRestSec}s to position next hole.`
+              : `Verified ${currentSpec.shortName} (${Math.round(aiConf * 100)}%). Resting ${stepRestSec}s to position next checkpoint.`,
         });
       } else {
         playTone('complete');
@@ -448,7 +518,7 @@ export default function AutoVisionInspectionPage() {
       setIsCapturing(false);
       isCapturingRef.current = false;
     }
-  }, [activeLock, activeSerial, activeIndex, checkpoints, engineOnline, live, autonomous, shiftSession, currentUser, currentShift, refreshMesState]);
+  }, [activeLock, activeSerial, activeIndex, checkpoints, engineOnline, live, autonomous, stepRestSec, shiftSession, currentUser, currentShift, refreshMesState]);
 
   // Auto-reset 3s countdown after PASS in Autonomous Mode so the next part starts hands-free!
   useEffect(() => {
@@ -490,20 +560,68 @@ export default function AutoVisionInspectionPage() {
           }
           setLockProgress(0);
           setLockTone('idle');
-          setLockHint('PRESENT 2D DATA MATRIX TO START');
+          setLockHint(barcodeMode === 'scanner' ? 'SCAN 2D BARCODE WITH SCANNER' : 'PRESENT 2D DATA MATRIX TO CAMERA');
           return;
         }
 
-        // 2. ZERO-CLICK AUTONOMOUS CHECKPOINT STABILITY LOCK-ON
+        // 2. SMART FIXTURE PLACEMENT WAIT GATE (Zero False Alerts While Loading Part!)
         if (autonomous && activeSerial && !activeLock && !completedSummary && !isCapturingRef.current) {
           const cp = checkpoints[activeIndex]?.spec;
           if (!cp) return;
 
           const now = Date.now();
+          if (!fixtureSeated) {
+            const partInView = Boolean(data.part_present);
+            const motionSteady = data.is_stable !== false;
+            if (now < fixtureGraceUntilRef.current) {
+              const secsLeft = Math.ceil((fixtureGraceUntilRef.current - now) / 1000);
+              setRestRemainingSec(secsLeft);
+              fixtureStableSinceRef.current = null;
+              setLockProgress(0);
+              setLockTone('idle');
+              setLockHint(`RESTING ${secsLeft}s — POSITION PART & CAMERA`);
+              return;
+            }
+            setRestRemainingSec(0);
+            if (!partInView || !motionSteady) {
+              fixtureStableSinceRef.current = null;
+              setLockProgress(0);
+              setLockTone('idle');
+              setLockHint(
+                !partInView
+                  ? 'PLACE PART IN FIXTURE — WAITING FOR HOUSING'
+                  : 'PART MOVING — HOLD STEADY IN FIXTURE'
+              );
+              return;
+            }
+            if (!fixtureStableSinceRef.current) fixtureStableSinceRef.current = now;
+            if (now - fixtureStableSinceRef.current < 1000) {
+              setLockHint('PART DETECTED — STABILIZING...');
+              return;
+            }
+            setFixtureSeated(true);
+            return;
+          }
+
           if (now < stepCooldownUntilRef.current) {
+            const secsLeft = Math.ceil((stepCooldownUntilRef.current - now) / 1000);
+            setRestRemainingSec(secsLeft);
+            passDwellRef.current.startedAt = null;
+            failDwellRef.current.startedAt = null;
             setLockProgress(0);
             setLockTone('idle');
-            setLockHint(`ALIGN ${cp.shortName.toUpperCase()}`);
+            setLockHint(`RESTING ${secsLeft}s — ALIGN ${cp.shortName.toUpperCase()}`);
+            return;
+          }
+          setRestRemainingSec(0);
+
+          // Never trigger NC fail while the camera is seeing motion blur
+          if (data.is_stable === false) {
+            passDwellRef.current.startedAt = null;
+            failDwellRef.current.startedAt = null;
+            setLockProgress(0);
+            setLockTone('idle');
+            setLockHint('MOVEMENT DETECTED — HOLD STEADY');
             return;
           }
 
@@ -534,10 +652,10 @@ export default function AutoVisionInspectionPage() {
             failDwellRef.current.startedAt = null;
             if (!passDwellRef.current.startedAt) passDwellRef.current.startedAt = now;
             const elapsed = now - passDwellRef.current.startedAt;
-            const prog = Math.min(1, elapsed / PASS_HOLD_MS);
+            const prog = Math.min(1, elapsed / passHoldMs);
             setLockTone('pass');
             setLockProgress(prog);
-            setLockHint(`AUTO-LOCKING PASS · ${Math.round(prog * 100)}%`);
+            setLockHint(`CONFIRMING PASS · ${Math.round(prog * 100)}%`);
             if (prog >= 1) {
               handleVerifyCheckpoint(false);
             }
@@ -545,10 +663,10 @@ export default function AutoVisionInspectionPage() {
             passDwellRef.current.startedAt = null;
             if (!failDwellRef.current.startedAt) failDwellRef.current.startedAt = now;
             const elapsed = now - failDwellRef.current.startedAt;
-            const prog = Math.min(1, elapsed / FAIL_HOLD_MS);
+            const prog = Math.min(1, elapsed / failHoldMs);
             setLockTone('fail');
             setLockProgress(prog);
-            setLockHint(`DEFECT DETECTED — CONFIRMING NC · ${Math.round(prog * 100)}%`);
+            setLockHint(`CONFIRMING MISSING DEFECT · ${Math.round(prog * 100)}%`);
             if (prog >= 1) {
               handleVerifyCheckpoint(false);
             }
@@ -577,6 +695,10 @@ export default function AutoVisionInspectionPage() {
     activeSerial,
     activeLock,
     completedSummary,
+    fixtureSeated,
+    barcodeMode,
+    passHoldMs,
+    failHoldMs,
     checkpoints,
     activeIndex,
     handleStartPart,
@@ -646,6 +768,7 @@ export default function AutoVisionInspectionPage() {
           exposure_us: exposureUs,
           auto_wb: autoWb,
           crop_box_size: cropSize,
+          barcode_mode: barcodeMode,
         },
         cleanUrl
       );
@@ -864,6 +987,14 @@ export default function AutoVisionInspectionPage() {
               </select>
             </div>
             <div>
+              <label style={{ display: 'block', fontSize: 11, color: 'var(--ash)', marginBottom: 4 }}>2D Barcode Input Mode</label>
+              <select className="input" value={barcodeMode} onChange={(e) => setBarcodeMode(e.target.value as 'both' | 'scanner' | 'camera')} style={{ minHeight: 36 }}>
+                <option value="both">Both (2D Scanner + Camera)</option>
+                <option value="scanner">Hardware 2D Barcode Scanner Only</option>
+                <option value="camera">Camera Software 2D Decoder Only</option>
+              </select>
+            </div>
+            <div>
               <label style={{ display: 'block', fontSize: 11, color: 'var(--ash)', marginBottom: 4 }}>
                 ROI Reticle Size ({cropSize}px)
               </label>
@@ -998,12 +1129,12 @@ export default function AutoVisionInspectionPage() {
                   </div>
                   <div>
                     <label style={{ display: 'block', fontSize: 11, fontWeight: 500, color: 'var(--slate)', marginBottom: 4 }}>
-                      Or Authority PIN
+                      Master Key or Authority PIN
                     </label>
                     <input
                       type="password"
                       className="input input-mono"
-                      placeholder={isLoggedInAuthority ? 'Optional (Signed in as Authority)' : 'Enter Authority PIN'}
+                      placeholder="Enter Master Key or PIN..."
                       value={clearPin}
                       onChange={(e) => setClearPin(e.target.value)}
                       style={{ minHeight: 38 }}
@@ -1284,6 +1415,97 @@ export default function AutoVisionInspectionPage() {
                 {checkpoints.filter((c) => c.status === 'PASSED').length} / {checkpoints.length} VERIFIED
               </span>
             </div>
+
+            {/* Configurable Camera Repositioning Resting Period (for 1-Camera Setup) */}
+            {autonomous && (
+              <div
+                style={{
+                  marginBottom: 14,
+                  padding: '10px 12px',
+                  borderRadius: 10,
+                  background: 'var(--bone-white)',
+                  border: '1px solid var(--silk)',
+                  display: 'flex',
+                  flexDirection: 'column',
+                  gap: 8,
+                }}
+              >
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                  <span className="font-mono" style={{ fontSize: 10, color: 'var(--slate)', fontWeight: 600 }}>
+                    REST PERIOD BETWEEN CHECKS: {stepRestSec}s · HOLD: {(passHoldMs / 1000).toFixed(1)}s
+                  </span>
+                  <div style={{ display: 'flex', gap: 4 }}>
+                    {[0, 3, 5, 8, 12].map((sec) => (
+                      <button
+                        key={sec}
+                        type="button"
+                        onClick={() => updateStepRestSec(sec)}
+                        className="font-mono"
+                        style={{
+                          padding: '2px 7px',
+                          borderRadius: 6,
+                          fontSize: 10,
+                          fontWeight: 600,
+                          cursor: 'pointer',
+                          border: stepRestSec === sec ? '1px solid var(--copper-bronze)' : '1px solid var(--silk)',
+                          background: stepRestSec === sec ? 'var(--copper-bronze)' : 'white',
+                          color: stepRestSec === sec ? 'white' : 'var(--slate)',
+                        }}
+                      >
+                        {sec}s
+                      </button>
+                    ))}
+                  </div>
+                </div>
+                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10 }}>
+                  <span style={{ fontSize: 11, color: 'var(--ash)' }}>AI Patience:</span>
+                  <div style={{ display: 'flex', gap: 4 }}>
+                    {[
+                      { label: 'Normal (1.5s)', p: 1500, f: 2400 },
+                      { label: 'Patient (2.0s)', p: 2000, f: 3000 },
+                      { label: 'Extra Patient (3.0s)', p: 3000, f: 4200 },
+                    ].map((preset) => (
+                      <button
+                        key={preset.label}
+                        type="button"
+                        onClick={() => updateHoldDurations(preset.p, preset.f)}
+                        style={{
+                          padding: '2px 8px',
+                          borderRadius: 6,
+                          fontSize: 10,
+                          fontWeight: 500,
+                          cursor: 'pointer',
+                          border: passHoldMs === preset.p ? '1px solid var(--charcoal)' : '1px solid var(--silk)',
+                          background: passHoldMs === preset.p ? 'var(--charcoal)' : 'white',
+                          color: passHoldMs === preset.p ? 'white' : 'var(--slate)',
+                        }}
+                      >
+                        {preset.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+                {restRemainingSec > 0 && activeSerial && !completedSummary && (
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', paddingTop: 4, borderTop: '1px solid var(--silk)' }}>
+                    <span className="font-mono" style={{ fontSize: 11, color: 'var(--copper-dark)', fontWeight: 600 }}>
+                      PAUSED FOR POSITIONING ({restRemainingSec}s)...
+                    </span>
+                    <button
+                      type="button"
+                      className="btn btn-secondary"
+                      onClick={() => {
+                        fixtureGraceUntilRef.current = 0;
+                        stepCooldownUntilRef.current = 0;
+                        setRestRemainingSec(0);
+                      }}
+                      style={{ minHeight: 26, padding: '0 10px', fontSize: 11 }}
+                    >
+                      Ready Now
+                    </button>
+                  </div>
+                )}
+              </div>
+            )}
 
             <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
               {checkpoints.map((item, idx) => {

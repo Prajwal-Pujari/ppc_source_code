@@ -11,6 +11,7 @@ Supports:
   - Full-Frame Part Fingerprint Anti-Spoof Verification (Cosine Similarity against Sabre Housing centroid)
   - Grad-CAM attention heatmap generation for real-time training visualization
 """
+import io
 import os
 import json
 import cv2
@@ -25,6 +26,35 @@ try:
     import onnxruntime as ort
 except ImportError:
     ort = None
+
+try:
+    from model_security import decrypt_vault_to_bytes
+except Exception:
+    decrypt_vault_to_bytes = None
+
+
+def enhance_thread_contrast(bgr: np.ndarray) -> np.ndarray:
+    """
+    Bring out fine internal M6 helical thread ridges & micro-holes inside dark metallic bores
+    using LAB-space gentle CLAHE + subtle edge sharpening. Applied identically during
+    training and live inference so the neural network sees crisp thread pitch geometry.
+    """
+    lab = cv2.cvtColor(bgr, cv2.COLOR_BGR2LAB)
+    l_ch, a_ch, b_ch = cv2.split(lab)
+    clahe = cv2.createCLAHE(clipLimit=2.2, tileGridSize=(8, 8))
+    l_enh = clahe.apply(l_ch)
+    merged = cv2.cvtColor(cv2.merge((l_enh, a_ch, b_ch)), cv2.COLOR_LAB2BGR)
+    blur = cv2.GaussianBlur(merged, (0, 0), sigmaX=1.1)
+    return cv2.addWeighted(merged, 1.28, blur, -0.28, 0)
+
+
+def compute_focus_sharpness(bgr: np.ndarray) -> float:
+    """Return normalized optical focus score (0..100) using Laplacian variance on center ROI."""
+    if bgr is None or bgr.size == 0:
+        return 0.0
+    gray = cv2.cvtColor(bgr, cv2.COLOR_BGR2GRAY)
+    var = float(cv2.Laplacian(gray, cv2.CV_64F).var())
+    return round(min(100.0, (var / 320.0) * 100.0), 1)
 
 
 def build_backbone(arch: str, num_classes: int, pretrained: bool = False) -> nn.Module:
@@ -161,6 +191,8 @@ class HoleClassifier:
         self.image_size = 224
         self.val_accuracy = 0.0
         self.trained_epoch = 0
+        self.enhance_threads = False
+        self.is_encrypted_vault = False
         self.is_loaded = False
 
         # Part Identity Fingerprint (Cosine Similarity Anti-Spoof)
@@ -179,24 +211,39 @@ class HoleClassifier:
         ])
 
     def reload(self) -> bool:
-        """Load or hot-reload model weights, architecture, and Part Fingerprint."""
+        """Load or hot-reload model weights (supports AES-256-GCM .enc in-memory vault)."""
         self.is_loaded = False
         self.model = None
         self.ort_session = None
         self.part_centroid = None
+        self.is_encrypted_vault = False
 
-        if not os.path.exists(self.model_path):
-            print(f"  [AI] Model not found at {self.model_path}")
+        model_dir = os.path.dirname(os.path.abspath(self.model_path))
+        enc_pth = self.model_path + ".enc"
+        enc_onnx = self.onnx_path + ".enc"
+
+        has_enc_pth = os.path.exists(enc_pth) and decrypt_vault_to_bytes is not None
+        has_plain_pth = os.path.exists(self.model_path)
+
+        if not has_enc_pth and not has_plain_pth:
+            print(f"  [AI] Model not found at {self.model_path} (or .enc)")
             return False
 
         try:
-            checkpoint = torch.load(self.model_path, map_location=self.device, weights_only=False)
+            if has_enc_pth:
+                raw_pth = decrypt_vault_to_bytes(enc_pth, model_dir)
+                checkpoint = torch.load(io.BytesIO(raw_pth), map_location=self.device, weights_only=False)
+                self.is_encrypted_vault = True
+            else:
+                checkpoint = torch.load(self.model_path, map_location=self.device, weights_only=False)
+
             self.class_names = checkpoint["class_names"]
             num_classes = checkpoint["num_classes"]
             self.image_size = int(checkpoint.get("image_size", 224))
             self.arch = checkpoint.get("arch", "mobilenet_v2")
             self.val_accuracy = float(checkpoint.get("val_accuracy", 0.0))
             self.trained_epoch = int(checkpoint.get("epoch", 0))
+            self.enhance_threads = bool(checkpoint.get("enhance_threads", False))
             self.transform = self._make_transform(self.image_size)
 
             # Load Part Identity Fingerprint if embedded in checkpoint
@@ -211,20 +258,27 @@ class HoleClassifier:
             self.model.load_state_dict(checkpoint["model_state_dict"])
             self.model.to(self.device)
             self.model.eval()
-            self.backend_name = f"PyTorch ({self.device.type.upper()})"
+            vault_tag = " [AES-256 RAM]" if self.is_encrypted_vault else ""
+            self.backend_name = f"PyTorch ({self.device.type.upper()}){vault_tag}"
 
             # Optional ONNX Runtime acceleration on CPU-only shop-floor laptops (IdeaPad)
-            if self.device.type == "cpu" and self.prefer_onnx_on_cpu and ort is not None and os.path.exists(self.onnx_path):
+            if self.device.type == "cpu" and self.prefer_onnx_on_cpu and ort is not None:
                 try:
-                    self.ort_session = ort.InferenceSession(self.onnx_path, providers=["CPUExecutionProvider"])
-                    self.backend_name = "ONNX Runtime (CPU)"
+                    if os.path.exists(enc_onnx) and decrypt_vault_to_bytes is not None:
+                        onnx_bytes = decrypt_vault_to_bytes(enc_onnx, model_dir)
+                        self.ort_session = ort.InferenceSession(onnx_bytes, providers=["CPUExecutionProvider"])
+                        self.is_encrypted_vault = True
+                        self.backend_name = "ONNX Runtime (CPU) [AES-256 RAM]"
+                    elif os.path.exists(self.onnx_path):
+                        self.ort_session = ort.InferenceSession(self.onnx_path, providers=["CPUExecutionProvider"])
+                        self.backend_name = "ONNX Runtime (CPU)"
                 except Exception as e:
                     print(f"  [AI] ONNX load skipped, using PyTorch CPU: {e}")
 
             self.is_loaded = True
             print(
                 f"  [AI] Loaded {self.arch} ({self.image_size}px) via {self.backend_name} | "
-                f"Classes={self.class_names} | ValAcc={self.val_accuracy:.1%} | "
+                f"ThreadEnhance={self.enhance_threads} | ValAcc={self.val_accuracy:.1%} | "
                 f"PartLock={'ACTIVE' if self.part_centroid is not None else 'OFF'}"
             )
             return True
@@ -237,11 +291,23 @@ class HoleClassifier:
             h, w = frame.shape[:2]
             cx, cy = w // 2, h // 2
             half = min(crop_box_size // 2, h // 2, w // 2)
-            cropped = frame[cy - half:cy + half, cx - half:cx + half]
-            rgb = cv2.cvtColor(cropped, cv2.COLOR_BGR2RGB)
+            region = frame[cy - half:cy + half, cx - half:cx + half]
         else:
-            rgb = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
+            region = frame
+        if self.enhance_threads and crop_center:
+            region = enhance_thread_contrast(region)
+        rgb = cv2.cvtColor(region, cv2.COLOR_BGR2RGB)
         return self.transform(rgb).unsqueeze(0)
+
+    def _run_probs(self, tensor: torch.Tensor) -> np.ndarray:
+        if self.ort_session is not None:
+            inp_name = self.ort_session.get_inputs()[0].name
+            logits = self.ort_session.run(None, {inp_name: tensor.numpy()})[0][0]
+            exp_x = np.exp(logits - np.max(logits))
+            return exp_x / exp_x.sum()
+        with torch.no_grad():
+            outputs = self.model(tensor.to(self.device))
+            return torch.nn.functional.softmax(outputs, dim=1)[0].cpu().numpy()
 
     def classify(self, frame: np.ndarray, crop_center: bool = True, crop_box_size: int = 400) -> ClassificationResult:
         if not self.is_loaded or frame is None:
@@ -254,17 +320,16 @@ class HoleClassifier:
                 is_wrong_part=False,
             )
 
-        tensor = self._preprocess_bgr(frame, crop_center=crop_center, crop_box_size=crop_box_size)
+        tensor_main = self._preprocess_bgr(frame, crop_center=crop_center, crop_box_size=crop_box_size)
+        probs = self._run_probs(tensor_main)
 
-        if self.ort_session is not None:
-            inp_name = self.ort_session.get_inputs()[0].name
-            logits = self.ort_session.run(None, {inp_name: tensor.numpy()})[0][0]
-            exp_x = np.exp(logits - np.max(logits))
-            probs = exp_x / exp_x.sum()
-        else:
-            with torch.no_grad():
-                outputs = self.model(tensor.to(self.device))
-                probs = torch.nn.functional.softmax(outputs, dim=1)[0].cpu().numpy()
+        # Dual-Scale Center Detail Fusion for thread-aware models:
+        # Also inspects an inner zoomed crop (0.58x) so fine M6 internal thread pitch is never blurred out.
+        if crop_center and self.enhance_threads and crop_box_size >= 480:
+            inner_size = max(240, int(crop_box_size * 0.58))
+            tensor_inner = self._preprocess_bgr(frame, crop_center=True, crop_box_size=inner_size)
+            probs_inner = self._run_probs(tensor_inner)
+            probs = 0.55 * probs + 0.45 * probs_inner
 
         predicted_idx = int(np.argmax(probs))
         predicted_class = self.class_names[predicted_idx]
@@ -340,6 +405,8 @@ class HoleClassifier:
             "trained_epoch": self.trained_epoch,
             "part_lock_enabled": self.part_centroid is not None,
             "part_similarity_threshold": self.part_similarity_threshold,
+            "enhance_threads": self.enhance_threads,
+            "encrypted_vault": self.is_encrypted_vault,
             "device": str(self.device),
-            "onnx_available": os.path.exists(self.onnx_path),
+            "onnx_available": os.path.exists(self.onnx_path) or os.path.exists(self.onnx_path + ".enc"),
         }

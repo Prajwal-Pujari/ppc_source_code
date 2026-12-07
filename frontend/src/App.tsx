@@ -2,6 +2,7 @@ import { BrowserRouter, Routes, Route, Navigate } from 'react-router-dom';
 import AutoVisionInspectionPage from '@/pages/pqc/AutoVisionInspectionPage';
 import VisionInspectionResultsPage from '@/pages/pqc/VisionInspectionResultsPage';
 import VisionModelStudioPage from '@/pages/pqc/VisionModelStudioPage';
+import ShopFloorVisionMonitorPage from '@/pages/pqc/ShopFloorVisionMonitorPage';
 import { useAuthStore } from '@/store/authStore';
 import { QueryClientProvider } from '@tanstack/react-query';
 import { queryClient } from '@/lib/queryClient';
@@ -60,6 +61,7 @@ export default function App() {
               <Route path="/calibration-report/:id" element={<CalibrationReportPage />} />
               <Route path="/analytics" element={<AnalyticsPage />} />
               <Route path="/pqc/auto-vision-inspection" element={<AutoVisionInspectionPage />} />
+              <Route path="/pqc/vision-floor" element={<ShopFloorVisionMonitorPage />} />
               <Route path="/pqc/vision-studio" element={<VisionModelStudioPage />} />
               <Route path="/pqc/vision-results" element={<VisionInspectionResultsPage />} />
               <Route path="/operations-tracking" element={<OperationsAnalyticsPage />} />

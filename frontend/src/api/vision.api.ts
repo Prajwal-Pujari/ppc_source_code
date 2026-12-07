@@ -228,6 +228,11 @@ export interface OpticalLiveState {
   is_hole: boolean;
   is_threaded: boolean;
   is_wrong_part: boolean;
+  part_present?: boolean;
+  motion_score?: number;
+  is_stable?: boolean;
+  focus_score?: number;
+  barcode_mode?: 'both' | 'scanner' | 'camera';
   part_identity: {
     enabled: boolean;
     is_verified: boolean;
@@ -259,9 +264,25 @@ export interface OpticalLiveState {
     trained_epoch: number;
     part_lock_enabled: boolean;
     part_similarity_threshold: number;
+    enhance_threads?: boolean;
+    encrypted_vault?: boolean;
     device: string;
     onnx_available: boolean;
   };
+}
+
+export interface VisionArchiveListResponse {
+  backupDir: string;
+  totalFiles: number;
+  totalSizeBytes: number;
+  schedule: string;
+  files: {
+    relativePath: string;
+    filename: string;
+    sizeBytes: number;
+    modifiedAt: string;
+    type: 'GZIP_ARCHIVE' | 'CSV_REPORT';
+  }[];
 }
 
 export interface TrainingStatusResponse {
@@ -387,11 +408,28 @@ export const getNfcUsers = () =>
 export const updateUserNfcBadge = (userId: string, payload: { nfcUid?: string; authorityPin?: string }) =>
   api.put(`/vision/nfc/users/${userId}`, payload).then((r) => r.data);
 
+export const getVisionArchives = () =>
+  api.get<VisionArchiveListResponse>('/vision/archive/list').then((r) => r.data);
+
+export const triggerVisionBackupNow = () =>
+  api.post('/vision/archive/backup-now').then((r) => r.data);
+
+export const rotateVisionColdArchive = (olderThanDays = 365, pruneHotTable = false) =>
+  api.post('/vision/archive/cold-rotate', null, { params: { olderThanDays, pruneHotTable } }).then((r) => r.data);
+
+export const getVisionArchiveDownloadUrl = (relativePath: string) =>
+  `/api/v1/vision/archive/download?path=${encodeURIComponent(relativePath)}`;
+
 // ============================================================================
 // Python Optical & GPU Engine API Calls (Local Camera OR TARS GPU Server)
 // ============================================================================
 export const fetchOpticalLive = (baseUrl = getCameraEngineUrl()) =>
   axios.get<OpticalLiveState>(`${baseUrl}/api/ai/live`, { timeout: 2500 }).then((r) => r.data);
+
+export const fetchQuadCamerasLive = (baseUrl = getCameraEngineUrl()) =>
+  axios
+    .get<{ slots: Record<string, OpticalLiveState>; active_cameras: number }>(`${baseUrl}/api/cameras/live`, { timeout: 2500 })
+    .then((r) => r.data);
 
 export const captureOpticalSnapshot = (baseUrl = getCameraEngineUrl()) =>
   axios.post(`${baseUrl}/api/ai/snapshot`, {}, { timeout: 5000 }).then((r) => r.data);
@@ -403,6 +441,7 @@ export const updateOpticalCameraConfig = (
     exposure_us?: number;
     auto_wb?: boolean;
     crop_box_size?: number;
+    barcode_mode?: 'both' | 'scanner' | 'camera';
   },
   baseUrl = getCameraEngineUrl()
 ) => axios.post(`${baseUrl}/api/camera/config`, payload, { timeout: 6000 }).then((r) => r.data);
@@ -451,7 +490,7 @@ export async function syncDatasetLocalToRemote(localUrl: string, remoteUrl: stri
 
 export async function deployModelRemoteToLocal(remoteUrl: string, localUrl: string): Promise<{ deployed: string[] }> {
   const deployed: string[] = [];
-  for (const filename of ['best_model.pth', 'best_model.onnx', 'model_meta.json']) {
+  for (const filename of ['best_model.pth.enc', 'best_model.onnx.enc', 'best_model.pth', 'best_model.onnx', 'model_meta.json']) {
     try {
       const dl = await axios.get(`${remoteUrl}/api/models/download/${filename}`, { responseType: 'blob', timeout: 60000 });
       const fd = new FormData();
@@ -459,7 +498,7 @@ export async function deployModelRemoteToLocal(remoteUrl: string, localUrl: stri
       await axios.post(`${localUrl}/api/models/upload`, fd, { timeout: 60000 });
       deployed.push(filename);
     } catch {
-      // Optional artifact (e.g. onnx if skipped)
+      // Optional artifact
     }
   }
   return { deployed };

@@ -175,6 +175,18 @@ export default function OpticalViewfinder({
                 <span style={{ opacity: 0.3 }}>|</span>
                 <span className="font-mono" style={{ color: '#D4B06A' }}>
                   {live.model.arch.replace('_', '-').toUpperCase()} · {live.inference_ms}ms
+                  {live.model.encrypted_vault ? ' · AES-256' : ''}
+                </span>
+              </>
+            )}
+            {camConnected && typeof live?.focus_score === 'number' && (
+              <>
+                <span style={{ opacity: 0.3 }}>|</span>
+                <span
+                  className="font-mono"
+                  style={{ color: live.focus_score >= 35 ? '#A7E8C3' : '#F6C177' }}
+                >
+                  FOCUS {Math.round(live.focus_score)}%
                 </span>
               </>
             )}

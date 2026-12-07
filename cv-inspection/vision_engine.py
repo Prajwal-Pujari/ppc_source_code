@@ -32,7 +32,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, StreamingResponse
 from pydantic import BaseModel
 
-from ai_classifier import HoleClassifier
+from ai_classifier import HoleClassifier, compute_focus_sharpness
 from bluefox_camera import open_camera_auto
 from train_model import (
     DATASET_DIR,
@@ -44,6 +44,11 @@ from train_model import (
     run_training,
     scan_dataset,
 )
+
+try:
+    import serial as pyserial
+except Exception:
+    pyserial = None
 
 # Optional Data Matrix decoder (pylibdmtx)
 try:
@@ -60,11 +65,19 @@ VALID_DATASET_CLASSES = set(TRAINABLE_CLASSES) | {PART_REFERENCE_DIR}
 # Camera & Live Inference Worker
 # ---------------------------------------------------------------------------
 class OpticalPipeline:
-    """Thread-safe camera grabber + live AI classifier + Part Identity Anti-Spoof."""
+    """Thread-safe camera grabber + live AI classifier + Motion/Focus/Part-Presence + 2D Scanner."""
 
-    def __init__(self, initial_source: str = "bluefox:0", crop_box_size: int = 960):
+    def __init__(
+        self,
+        initial_source: str = "bluefox:0",
+        crop_box_size: int = 960,
+        barcode_mode: str = "both",
+        scanner_port: Optional[str] = None,
+    ):
         self.source: str = initial_source
         self.crop_box_size: int = crop_box_size
+        self.barcode_mode: str = barcode_mode  # "both" (camera + hardware scanner), "scanner", or "camera"
+        self.scanner_port: Optional[str] = scanner_port
         self.auto_exposure: bool = True
         self.exposure_us: int = 60000
         self.auto_wb: bool = True
@@ -78,6 +91,7 @@ class OpticalPipeline:
 
         self._lock = threading.Lock()
         self._frame: Optional[np.ndarray] = None
+        self._prev_gray_small: Optional[np.ndarray] = None
         self._running = True
         self._reconnect_flag = threading.Event()
 
@@ -94,6 +108,10 @@ class OpticalPipeline:
             "is_hole": False,
             "is_threaded": False,
             "is_wrong_part": False,
+            "part_present": False,
+            "motion_score": 0.0,
+            "is_stable": True,
+            "focus_score": 0.0,
             "part_identity": {
                 "enabled": False,
                 "is_verified": True,
@@ -103,6 +121,7 @@ class OpticalPipeline:
             },
             "data_matrix": None,
             "data_matrix_ts": 0.0,
+            "barcode_mode": self.barcode_mode,
             "inference_ms": 0.0,
             "timestamp": time.time(),
         }
@@ -117,6 +136,8 @@ class OpticalPipeline:
         self._grab_thread.start()
         self._ai_thread.start()
         self._dm_thread.start()
+        if self.scanner_port:
+            threading.Thread(target=self._serial_scanner_loop, daemon=True).start()
 
     def _release_cap(self):
         if self.cap is not None:
@@ -235,9 +256,38 @@ class OpticalPipeline:
                 self.connected = False
                 time.sleep(0.5)
 
-    def _barcode_loop(self):
-        """Dedicated fast 2D Data Matrix + QR Code detector for zero-click part auto-start."""
+    def _serial_scanner_loop(self):
+        """Optional USB Virtual COM / Serial 2D barcode scanner listener (e.g. COM4 or /dev/ttyACM0)."""
+        if pyserial is None or not self.scanner_port:
+            return
         while self._running:
+            try:
+                with pyserial.Serial(self.scanner_port, baudrate=9600, timeout=0.5) as ser:
+                    print(f"  [2D-SCANNER] Listening on serial port {self.scanner_port}")
+                    while self._running:
+                        raw = ser.readline().decode("utf-8", errors="ignore").strip()
+                        if raw:
+                            with self._lock:
+                                self._last_dm_value = raw
+                                self._last_dm_ts = time.time()
+            except Exception:
+                time.sleep(2.0)
+
+    def _barcode_loop(self):
+        """
+        Multi-pass 2D Data Matrix + QR decoder tuned for cast-iron / laser-etched DPM codes.
+        Active in 'both' (default) and 'camera' modes; idle only in 'scanner'-only mode.
+        """
+        clahe = cv2.createCLAHE(clipLimit=2.8, tileGridSize=(8, 8))
+        while self._running:
+            if self.barcode_mode == "scanner":
+                now = time.time()
+                with self._lock:
+                    if self._last_dm_value and now - self._last_dm_ts > 4.0:
+                        self._last_dm_value = None
+                time.sleep(0.35)
+                continue
+
             frame = self.get_frame()
             if frame is None:
                 time.sleep(0.25)
@@ -245,22 +295,28 @@ class OpticalPipeline:
 
             found_code: Optional[str] = None
             try:
-                h, w = frame.shape[:2]
-                scale = min(1.0, 900.0 / max(w, 1))
-                small = cv2.resize(frame, (int(w * scale), int(h * scale)), interpolation=cv2.INTER_AREA)
-                gray = cv2.cvtColor(small, cv2.COLOR_BGR2GRAY)
+                # Pass 1: Center ROI crop (highest resolution for small 2D Data Matrix on metal)
+                roi = self.get_roi_crop(frame)
+                roi_small = cv2.resize(roi, (560, 560), interpolation=cv2.INTER_AREA) if roi.shape[1] > 560 else roi
+                roi_gray = clahe.apply(cv2.cvtColor(roi_small, cv2.COLOR_BGR2GRAY))
 
-                # 1. Try 2D Data Matrix via pylibdmtx
                 if HAS_DMTX and dm_decode is not None:
-                    decoded = dm_decode(gray, timeout=140, max_count=1)
+                    decoded = dm_decode(roi_gray, timeout=260, max_count=1)
+                    if not decoded:
+                        # Pass 2: Full-frame downscaled CLAHE for off-center Data Matrix
+                        h, w = frame.shape[:2]
+                        scale = min(1.0, 960.0 / max(w, 1))
+                        full_small = cv2.resize(frame, (int(w * scale), int(h * scale)), interpolation=cv2.INTER_AREA)
+                        full_gray = clahe.apply(cv2.cvtColor(full_small, cv2.COLOR_BGR2GRAY))
+                        decoded = dm_decode(full_gray, timeout=260, max_count=1)
                     if decoded:
                         val = decoded[0].data.decode("utf-8", errors="ignore").strip()
                         if val:
                             found_code = val
 
-                # 2. Fallback to OpenCV QR code detector (supports QR traveler labels too)
+                # Fallback to OpenCV QR code detector
                 if not found_code:
-                    qr_text, _, _ = self._qr_detector.detectAndDecode(gray)
+                    qr_text, _, _ = self._qr_detector.detectAndDecode(roi_gray)
                     if qr_text and qr_text.strip():
                         found_code = qr_text.strip()
             except Exception:
@@ -272,10 +328,9 @@ class OpticalPipeline:
                     self._last_dm_value = found_code
                     self._last_dm_ts = now
                 elif now - self._last_dm_ts > 3.5:
-                    # Expire old code once part is removed so the next part triggers cleanly
                     self._last_dm_value = None
 
-            time.sleep(0.18)
+            time.sleep(0.15)
 
     def _inference_loop(self):
         while self._running:
@@ -289,6 +344,24 @@ class OpticalPipeline:
                 frame, crop_center=True, crop_box_size=self.crop_box_size
             )
             part_ver = self.classifier.verify_part_identity(frame)
+            roi = self.get_roi_crop(frame)
+            focus_score = compute_focus_sharpness(roi)
+
+            # Motion Stability Detection (prevents false alerts while operator seats part in fixture)
+            gray_small = cv2.cvtColor(cv2.resize(roi, (160, 160)), cv2.COLOR_BGR2GRAY)
+            motion_score = 0.0
+            if self._prev_gray_small is not None:
+                diff = cv2.absdiff(gray_small, self._prev_gray_small)
+                motion_score = round(float(diff.mean()), 2)
+            self._prev_gray_small = gray_small
+            is_stable = motion_score < 4.5
+
+            # Part Presence: true when ROI is NOT background/wrong_part and anti-spoof passes
+            part_present = (
+                res.class_name != "background"
+                and not res.is_wrong_part
+                and (not part_ver.enabled or part_ver.is_verified)
+            )
             inf_ms = round((time.perf_counter() - t0) * 1000.0, 1)
 
             with self._lock:
@@ -299,6 +372,10 @@ class OpticalPipeline:
                     "is_hole": res.is_hole,
                     "is_threaded": res.is_threaded,
                     "is_wrong_part": res.is_wrong_part,
+                    "part_present": part_present,
+                    "motion_score": motion_score,
+                    "is_stable": is_stable,
+                    "focus_score": focus_score,
                     "part_identity": {
                         "enabled": part_ver.enabled,
                         "is_verified": part_ver.is_verified,
@@ -308,6 +385,7 @@ class OpticalPipeline:
                     },
                     "data_matrix": self._last_dm_value,
                     "data_matrix_ts": self._last_dm_ts,
+                    "barcode_mode": self.barcode_mode,
                     "inference_ms": inf_ms,
                     "timestamp": time.time(),
                 }
@@ -460,9 +538,13 @@ class TrainingController:
 # ---------------------------------------------------------------------------
 # FastAPI App & Routes (100% Stateless JSON/MJPEG — Zero SQLite, Zero HTML)
 # ---------------------------------------------------------------------------
+PROD_MODE = os.environ.get("VISION_PROD_MODE", "0") == "1"
 app = FastAPI(
-    title="PPC Optical Vision & AI Training Engine",
-    version="2.0.0",
+    title="AQS-Vision System — Optical & AI Training Engine",
+    version="2.1.0",
+    docs_url=None if PROD_MODE else "/docs",
+    redoc_url=None if PROD_MODE else "/redoc",
+    openapi_url=None if PROD_MODE else "/openapi.json",
 )
 
 app.add_middleware(
@@ -477,6 +559,31 @@ INITIAL_CAM = os.environ.get("VISION_CAMERA_SOURCE", "bluefox:0")
 pipeline = OpticalPipeline(initial_source=INITIAL_CAM)
 trainer = TrainingController(pipeline)
 
+# 4-Camera Quad Station Registry (CAM-1 defaults to primary pipeline; CAM-2..4 activate when 4-cam fixture is connected)
+QUAD_SLOTS = ("CAM-1", "CAM-2", "CAM-3", "CAM-4")
+quad_pipelines: Dict[str, OpticalPipeline] = {"CAM-1": pipeline}
+
+_extra_cams_env = os.environ.get("VISION_QUAD_CAMERAS", "").strip()
+if _extra_cams_env:
+    parts = [p.strip() for p in _extra_cams_env.split(",")]
+    for idx, slot in enumerate(QUAD_SLOTS):
+        if idx < len(parts) and parts[idx]:
+            if slot == "CAM-1":
+                pipeline.configure(source=parts[idx])
+            elif parts[idx].lower() not in ("none", "off", ""):
+                quad_pipelines[slot] = OpticalPipeline(
+                    initial_source=parts[idx],
+                    crop_box_size=pipeline.crop_box_size,
+                    barcode_mode="scanner",
+                )
+                quad_pipelines[slot].classifier = pipeline.classifier
+
+
+def _make_standby_frame(slot_label: str) -> np.ndarray:
+    blank = np.full((540, 960, 3), (18, 17, 15), dtype=np.uint8)
+    cv2.putText(blank, f"{slot_label}  STANDBY", (345, 275), cv2.FONT_HERSHEY_SIMPLEX, 0.85, (145, 138, 128), 1, cv2.LINE_AA)
+    return blank
+
 
 class CameraConfigRequest(BaseModel):
     source: Optional[str] = None
@@ -484,6 +591,7 @@ class CameraConfigRequest(BaseModel):
     exposure_us: Optional[int] = None
     auto_wb: Optional[bool] = None
     crop_box_size: Optional[int] = None
+    barcode_mode: Optional[str] = None
 
 
 class CaptureRequest(BaseModel):
@@ -515,10 +623,12 @@ def _encode_jpeg_b64(bgr: np.ndarray, max_dim: int = 960, quality: int = 82) -> 
 def health():
     return {
         "status": "ok",
-        "service": "ppc-vision-engine",
+        "service": "aqs-vision-engine",
         "camera_connected": pipeline.connected,
         "camera_label": pipeline.camera_label,
         "model_loaded": pipeline.classifier.is_loaded,
+        "dmtx_available": HAS_DMTX,
+        "barcode_mode": pipeline.barcode_mode,
         "gpu": trainer.get_gpu_info(),
     }
 
@@ -560,6 +670,8 @@ def ai_snapshot():
 
 @app.post("/api/camera/config")
 def update_camera_config(req: CameraConfigRequest):
+    if req.barcode_mode in ("both", "scanner", "camera"):
+        pipeline.barcode_mode = req.barcode_mode
     pipeline.configure(
         source=req.source,
         auto_exposure=req.auto_exposure,
@@ -569,6 +681,100 @@ def update_camera_config(req: CameraConfigRequest):
     )
     time.sleep(0.2)
     return pipeline.get_live_state()["camera"]
+
+
+@app.get("/api/cameras/live")
+def quad_cameras_live():
+    """Return live AI telemetry for all 4 shop-floor camera slots (CAM-1..CAM-4)."""
+    slots: Dict[str, Any] = {}
+    for slot in QUAD_SLOTS:
+        p = quad_pipelines.get(slot)
+        if p is not None:
+            slots[slot] = p.get_live_state()
+        else:
+            slots[slot] = {
+                "class_name": "standby",
+                "confidence": 0.0,
+                "all_probs": {},
+                "is_hole": False,
+                "is_threaded": False,
+                "is_wrong_part": False,
+                "part_present": False,
+                "motion_score": 0.0,
+                "is_stable": True,
+                "focus_score": 0.0,
+                "part_identity": {"enabled": False, "is_verified": True, "similarity": 1.0, "threshold": 0.78, "status_label": "STANDBY"},
+                "data_matrix": None,
+                "inference_ms": 0.0,
+                "camera": {
+                    "connected": False,
+                    "source": "none",
+                    "label": f"{slot} Standby",
+                    "resolution": [0, 0],
+                    "fps": 0.0,
+                    "auto_exposure": True,
+                    "exposure_us": 60000,
+                    "auto_wb": True,
+                    "crop_box_size": pipeline.crop_box_size,
+                    "last_error": None,
+                },
+                "model": pipeline.classifier.get_metadata(),
+            }
+    return {"slots": slots, "active_cameras": sum(1 for s in slots.values() if s["camera"]["connected"])}
+
+
+@app.post("/api/cameras/{slot}/config")
+def configure_quad_slot(slot: str, req: CameraConfigRequest):
+    slot_key = slot.upper()
+    if slot_key not in QUAD_SLOTS:
+        raise HTTPException(status_code=400, detail="Slot must be CAM-1, CAM-2, CAM-3, or CAM-4")
+    p = quad_pipelines.get(slot_key)
+    if p is None:
+        src = (req.source or "none").strip()
+        if src.lower() in ("none", "off", ""):
+            return {"slot": slot_key, "connected": False, "source": "none"}
+        p = OpticalPipeline(initial_source=src, crop_box_size=req.crop_box_size or pipeline.crop_box_size, barcode_mode="scanner")
+        p.classifier = pipeline.classifier
+        quad_pipelines[slot_key] = p
+    else:
+        p.configure(
+            source=req.source,
+            auto_exposure=req.auto_exposure,
+            exposure_us=req.exposure_us,
+            auto_wb=req.auto_wb,
+            crop_box_size=req.crop_box_size,
+        )
+    time.sleep(0.2)
+    return p.get_live_state()["camera"]
+
+
+@app.get("/api/cameras/{slot}/stream")
+def quad_camera_stream(slot: str, quality: int = Query(78, ge=40, le=95)):
+    slot_key = slot.upper()
+    if slot_key not in QUAD_SLOTS:
+        raise HTTPException(status_code=400, detail="Slot must be CAM-1, CAM-2, CAM-3, or CAM-4")
+
+    def generate():
+        standby = _make_standby_frame(slot_key)
+        while True:
+            p = quad_pipelines.get(slot_key)
+            frame = p.get_frame() if p is not None else None
+            if frame is None:
+                out = standby
+                time.sleep(0.35)
+            else:
+                h, w = frame.shape[:2]
+                if w > 960:
+                    scale = 960.0 / float(w)
+                    out = cv2.resize(frame, (960, int(h * scale)), interpolation=cv2.INTER_AREA)
+                else:
+                    out = frame
+            ok, buf = cv2.imencode(".jpg", out, [int(cv2.IMWRITE_JPEG_QUALITY), quality])
+            if ok:
+                yield b"--frame\r\nContent-Type: image/jpeg\r\n\r\n" + buf.tobytes() + b"\r\n"
+            time.sleep(0.04)
+
+    return StreamingResponse(generate(), media_type="multipart/x-mixed-replace; boundary=frame")
 
 
 @app.get("/api/stream")
@@ -804,7 +1010,7 @@ def reload_model():
 
 @app.get("/api/models/download/{filename}")
 def download_model(filename: str):
-    allowed = {"best_model.pth", "best_model.onnx", "model_meta.json"}
+    allowed = {"best_model.pth", "best_model.onnx", "best_model.pth.enc", "best_model.onnx.enc", "model_meta.json"}
     if filename not in allowed:
         raise HTTPException(status_code=400, detail="Invalid model artifact name.")
     path = os.path.join(MODEL_DIR, filename)
@@ -815,16 +1021,16 @@ def download_model(filename: str):
 
 @app.post("/api/models/upload")
 async def upload_model(file: UploadFile = File(...)):
-    """Upload trained best_model.pth or best_model.onnx from TARS onto local station and hot-reload."""
-    allowed = {"best_model.pth", "best_model.onnx", "model_meta.json"}
+    """Upload trained model (.enc encrypted vault or .pth/.onnx) onto local station and hot-reload."""
+    allowed = {"best_model.pth", "best_model.onnx", "best_model.pth.enc", "best_model.onnx.enc", "model_meta.json"}
     fname = os.path.basename(file.filename or "")
     if fname not in allowed:
-        raise HTTPException(status_code=400, detail="Filename must be best_model.pth, best_model.onnx, or model_meta.json")
+        raise HTTPException(status_code=400, detail="Invalid model artifact filename.")
     os.makedirs(MODEL_DIR, exist_ok=True)
     raw = await file.read()
     with open(os.path.join(MODEL_DIR, fname), "wb") as out:
         out.write(raw)
-    reloaded = pipeline.classifier.reload() if fname in ("best_model.pth", "best_model.onnx") else False
+    reloaded = pipeline.classifier.reload() if fname.endswith((".pth", ".onnx", ".enc")) else False
     return {"uploaded": fname, "size_bytes": len(raw), "reloaded": reloaded, "model": pipeline.classifier.get_metadata()}
 
 
@@ -835,13 +1041,19 @@ if __name__ == "__main__":
     parser.add_argument("--host", default="0.0.0.0")
     parser.add_argument("--port", type=int, default=int(os.environ.get("PORT", "8050")))
     parser.add_argument("--camera", default=os.environ.get("VISION_CAMERA_SOURCE", "bluefox:0"))
+    parser.add_argument("--barcode-mode", choices=["both", "scanner", "camera"], default=os.environ.get("VISION_BARCODE_MODE", "both"))
+    parser.add_argument("--scanner-port", default=os.environ.get("VISION_SCANNER_PORT", ""))
     args = parser.parse_args()
 
+    pipeline.barcode_mode = args.barcode_mode
+    if args.scanner_port:
+        pipeline.scanner_port = args.scanner_port
+        threading.Thread(target=pipeline._serial_scanner_loop, daemon=True).start()
     if args.camera != pipeline.source:
         pipeline.configure(source=args.camera)
 
-    print(f"\n  PPC Optical Vision & AI Training Engine -> http://{args.host}:{args.port}")
-    print(f"  Camera Source: {args.camera} | GPU: {trainer.get_gpu_info()['device_name']}\n")
+    print(f"\n  AQS-Vision System Engine -> http://{args.host}:{args.port}")
+    print(f"  Camera: {args.camera} | Barcode: {args.barcode_mode} | GPU: {trainer.get_gpu_info()['device_name']}\n")
     try:
         uvicorn.run(app, host=args.host, port=args.port, log_level="warning")
     finally:

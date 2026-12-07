@@ -72,11 +72,11 @@ export default function LoginPage() {
           }}>
             <Shield size={28} color="white" />
           </div>
-          <h1 style={{ fontSize: 24, fontWeight: 600, letterSpacing: '-0.02em', color: 'var(--charcoal)' }}>
-            PPC
+          <h1 style={{ fontSize: 22, fontWeight: 600, letterSpacing: '-0.02em', color: 'var(--charcoal)' }}>
+            AQS-Vision System
           </h1>
           <p style={{ fontSize: 13, color: 'var(--ash)', marginTop: 4 }}>
-            AQS Product
+            Industrial AI Optical Inspection
           </p>
         </div>
 

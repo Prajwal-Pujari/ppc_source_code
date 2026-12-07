@@ -11,7 +11,7 @@ services:
       POSTGRES_USER: ppc_db_user
       POSTGRES_PASSWORD: ppc_db_password
     ports:
-      - "5444:5444"
+      - "127.0.0.1:5444:5444"
     volumes:
       - pqc-pg-data:/var/lib/postgresql/data
     restart: unless-stopped
@@ -23,9 +23,9 @@ services:
     command: --port=3344
     environment:
       MYSQL_DATABASE: ppc_analytics
-      MYSQL_ROOT_PASSWORD: root
+      MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD:-root}
     ports:
-      - "3344:3344"
+      - "127.0.0.1:3344:3344"
     volumes:
       - pqc-my-data:/var/lib/mysql
     restart: unless-stopped
@@ -36,7 +36,7 @@ services:
     container_name: pqc-cache-engine
     command: redis-server --port 6399
     ports:
-      - "6399:6399"
+      - "127.0.0.1:6399:6399"
     volumes:
       - pqc-cache-data:/data
     restart: unless-stopped
@@ -48,11 +48,11 @@ services:
     user: "0:0"
     command: server /data --address ":9110" --console-address ":9111"
     environment:
-      MINIO_ROOT_USER: ppc_storage_admin
-      MINIO_ROOT_PASSWORD: ppc_storage_secret
+      MINIO_ROOT_USER: ${MINIO_ACCESS_KEY:-ppc_storage_admin}
+      MINIO_ROOT_PASSWORD: ${MINIO_SECRET_KEY:-ppc_storage_secret}
     ports:
-      - "9110:9110"
-      - "9111:9111"
+      - "127.0.0.1:9110:9110"
+      - "127.0.0.1:9111:9111"
     volumes:
       - pqc-storage-data:/data
     restart: unless-stopped
@@ -81,11 +81,14 @@ services:
       SPRING_FLYWAY_USER: ppc_db_user
       SPRING_FLYWAY_PASSWORD: ppc_db_password
       MINIO_ENDPOINT: http://pqc-storage:9110
-      MINIO_ACCESS_KEY: ppc_storage_admin
-      MINIO_SECRET_KEY: ppc_storage_secret
+      MINIO_ACCESS_KEY: ${MINIO_ACCESS_KEY:-ppc_storage_admin}
+      MINIO_SECRET_KEY: ${MINIO_SECRET_KEY:-ppc_storage_secret}
       MES_WEBSOCKET_ALLOWED_ORIGINS: "*"
+      VISION_BACKUP_DIR: /var/backups/ppc-vision
     ports:
       - "9091:9091"
+    volumes:
+      - ${HOST_VISION_BACKUP_DIR:-./backups/vision-archive}:/var/backups/ppc-vision
     restart: unless-stopped
 
   # ─── React Frontend (Nginx) ───

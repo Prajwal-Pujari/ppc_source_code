@@ -4,11 +4,17 @@ import com.mes.factory.dto.VisionResultDto;
 import com.mes.factory.entity.postgres.VisionInspectionResult;
 import com.mes.factory.entity.postgres.VisionNcEscalation;
 import com.mes.factory.entity.postgres.VisionNfcShiftSession;
+import com.mes.factory.service.VisionArchiveService;
 import com.mes.factory.service.VisionService;
+import org.springframework.core.io.FileSystemResource;
+import org.springframework.core.io.Resource;
+import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
+import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.*;
 
+import java.nio.file.Path;
 import java.util.Collections;
 import java.util.List;
 import java.util.Map;
@@ -20,10 +26,12 @@ import java.util.UUID;
 public class VisionController {
 
     private final VisionService visionService;
+    private final VisionArchiveService archiveService;
     private static Process scannerProcess;
 
-    public VisionController(VisionService visionService) {
+    public VisionController(VisionService visionService, VisionArchiveService archiveService) {
         this.visionService = visionService;
+        this.archiveService = archiveService;
     }
 
     // -------------------------------------------------------------------------
@@ -167,6 +175,52 @@ public class VisionController {
             return ResponseEntity.ok(updated);
         } catch (IllegalStateException | IllegalArgumentException ex) {
             return ResponseEntity.badRequest()
+                    .body(Collections.singletonMap("error", ex.getMessage()));
+        }
+    }
+
+    // -------------------------------------------------------------------------
+    // Multi-Year Data Archiving & Allocated Backup Folder Endpoints
+    // -------------------------------------------------------------------------
+    @GetMapping("/archive/list")
+    public ResponseEntity<Map<String, Object>> listArchives() {
+        return ResponseEntity.ok(archiveService.listArchives());
+    }
+
+    @PostMapping("/archive/backup-now")
+    public ResponseEntity<?> triggerBackupNow() {
+        try {
+            return ResponseEntity.ok(archiveService.runBackupNow("MANUAL_ON_DEMAND"));
+        } catch (Exception ex) {
+            return ResponseEntity.internalServerError()
+                    .body(Collections.singletonMap("error", "Backup failed: " + ex.getMessage()));
+        }
+    }
+
+    @PostMapping("/archive/cold-rotate")
+    public ResponseEntity<?> rotateColdArchive(
+            @RequestParam(defaultValue = "365") int olderThanDays,
+            @RequestParam(defaultValue = "false") boolean pruneHotTable
+    ) {
+        try {
+            return ResponseEntity.ok(archiveService.rotateColdArchive(olderThanDays, pruneHotTable));
+        } catch (Exception ex) {
+            return ResponseEntity.internalServerError()
+                    .body(Collections.singletonMap("error", "Cold archive rotation failed: " + ex.getMessage()));
+        }
+    }
+
+    @GetMapping("/archive/download")
+    public ResponseEntity<?> downloadArchive(@RequestParam String path) {
+        try {
+            Path file = archiveService.resolveArchiveForDownload(path);
+            Resource resource = new FileSystemResource(file);
+            return ResponseEntity.ok()
+                    .header(HttpHeaders.CONTENT_DISPOSITION, "attachment; filename=\"" + file.getFileName().toString() + "\"")
+                    .contentType(MediaType.APPLICATION_OCTET_STREAM)
+                    .body(resource);
+        } catch (SecurityException | IllegalArgumentException ex) {
+            return ResponseEntity.status(HttpStatus.BAD_REQUEST)
                     .body(Collections.singletonMap("error", ex.getMessage()));
         }
     }

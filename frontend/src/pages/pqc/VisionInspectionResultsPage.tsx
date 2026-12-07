@@ -15,6 +15,8 @@ import {
   ScanBarcode,
   Save,
   X,
+  HardDrive,
+  Archive,
 } from 'lucide-react';
 import { useUiStore } from '@/store/uiStore';
 import { useAuthStore } from '@/store/authStore';
@@ -26,6 +28,10 @@ import {
   getNfcUsers,
   updateUserNfcBadge,
   getNfcShiftSessions,
+  getVisionArchives,
+  triggerVisionBackupNow,
+  rotateVisionColdArchive,
+  getVisionArchiveDownloadUrl,
 } from '@/api/vision.api';
 import type {
   VisionSummaryResponse,
@@ -33,9 +39,10 @@ import type {
   VisionNcEscalation,
   VisionNfcUser,
   VisionNfcShiftSession,
+  VisionArchiveListResponse,
 } from '@/api/vision.api';
 
-type ResultsTab = 'inspections' | 'ncs' | 'repeat' | 'nfc';
+type ResultsTab = 'inspections' | 'ncs' | 'repeat' | 'nfc' | 'archive';
 
 function formatIst(ts?: string | null) {
   if (!ts) return '—';
@@ -79,6 +86,9 @@ export default function VisionInspectionResultsPage() {
   const [ncs, setNcs] = useState<VisionNcEscalation[]>([]);
   const [nfcUsers, setNfcUsers] = useState<VisionNfcUser[]>([]);
   const [shiftSessions, setShiftSessions] = useState<VisionNfcShiftSession[]>([]);
+  const [archives, setArchives] = useState<VisionArchiveListResponse | null>(null);
+  const [archiveBusy, setArchiveBusy] = useState<string | null>(null);
+  const [archiveNotice, setArchiveNotice] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
 
   const [expandedRow, setExpandedRow] = useState<string | null>(null);
@@ -103,13 +113,14 @@ export default function VisionInspectionResultsPage() {
 
   const fetchAll = useCallback(async () => {
     try {
-      const [sumRes, resList, repList, ncList, usersList, sessList] = await Promise.all([
+      const [sumRes, resList, repList, ncList, usersList, sessList, archRes] = await Promise.all([
         getVisionSummary(),
         getVisionResults({ search: search || undefined }),
         getVisionResults({ repeatNcOnly: true, search: search || undefined }),
         getVisionNcs({ status: ncFilter, search: search || undefined }),
         getNfcUsers(),
         getNfcShiftSessions(),
+        getVisionArchives(),
       ]);
       setSummary(sumRes);
       setResults(resList);
@@ -117,6 +128,7 @@ export default function VisionInspectionResultsPage() {
       setNcs(ncList);
       setNfcUsers(usersList);
       setShiftSessions(sessList);
+      setArchives(archRes);
       setNfcDrafts((prev) => {
         const next = { ...prev };
         for (const u of usersList) {
@@ -347,6 +359,7 @@ export default function VisionInspectionResultsPage() {
             { id: 'ncs' as const, label: `NC Escalations (${ncs.length})` },
             { id: 'repeat' as const, label: `Repeat-NC Report (${repeatResults.length})` },
             { id: 'nfc' as const, label: `NFC Workers & Shifts` },
+            { id: 'archive' as const, label: `Archive & Backups (${archives?.totalFiles ?? 0})` },
           ].map((t) => (
             <button
               key={t.id}
@@ -368,7 +381,7 @@ export default function VisionInspectionResultsPage() {
           ))}
         </div>
 
-        {tab !== 'nfc' && (
+        {tab !== 'nfc' && tab !== 'archive' && (
           <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
             <div style={{ position: 'relative' }}>
               <Search size={14} color="var(--ash)" style={{ position: 'absolute', left: 10, top: '50%', transform: 'translateY(-50%)' }} />
@@ -662,10 +675,10 @@ export default function VisionInspectionResultsPage() {
                 <Nfc size={18} color="var(--copper-bronze)" />
                 <div>
                   <h3 style={{ fontSize: 15, fontWeight: 600, color: 'var(--charcoal)', margin: 0 }}>
-                    MES User NFC Badge & Higher-Authority PIN Assignment
+                    AQS-Vision User NFC Badge & Higher-Authority PIN Assignment
                   </h3>
                   <div style={{ fontSize: 12, color: 'var(--ash)' }}>
-                    Click an NFC UID field and tap a physical RFID/NFC card on your USB reader to bind it directly to that MES user in PostgreSQL.
+                    Click an NFC UID field and tap a physical RFID/NFC card on your USB reader to bind it directly to that user in PostgreSQL.
                   </div>
                 </div>
               </div>
@@ -808,6 +821,123 @@ export default function VisionInspectionResultsPage() {
         </div>
       )}
 
+      {/* ================================================================== */}
+      {/* TAB 5: MULTI-YEAR ARCHIVING & ALLOCATED BACKUP FOLDER              */}
+      {/* ================================================================== */}
+      {tab === 'archive' && (
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 18 }}>
+          <div className="card" style={{ padding: 20, border: '1px solid var(--silk)' }}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 12 }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
+                <HardDrive size={20} color="var(--copper-bronze)" />
+                <div>
+                  <h3 style={{ fontSize: 15, fontWeight: 600, color: 'var(--charcoal)', margin: 0 }}>
+                    Multi-Year Tamper-Proof Archive & Backup Vault
+                  </h3>
+                  <div className="font-mono" style={{ fontSize: 11, color: 'var(--ash)', marginTop: 2 }}>
+                    Allocated Folder: {archives?.backupDir || '/var/backups/ppc-vision'} · {archives?.schedule || 'Daily 02:00 AM IST'}
+                  </div>
+                </div>
+              </div>
+
+              <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+                <button
+                  className="btn btn-primary"
+                  disabled={archiveBusy !== null}
+                  style={{ minHeight: 36, gap: 6, fontSize: 12 }}
+                  onClick={async () => {
+                    setArchiveBusy('backup');
+                    setArchiveNotice(null);
+                    try {
+                      const res = await triggerVisionBackupNow();
+                      setArchiveNotice(`Backup written to ${res.archiveFile} (SHA-256: ${String(res.sha256).slice(0, 14)}...)`);
+                      await fetchAll();
+                    } catch (e: any) {
+                      setArchiveNotice(e?.response?.data?.error || 'Backup failed.');
+                    } finally {
+                      setArchiveBusy(null);
+                    }
+                  }}
+                >
+                  <Archive size={14} /> {archiveBusy === 'backup' ? 'Backing up...' : 'Run Backup Now'}
+                </button>
+                <button
+                  className="btn btn-secondary"
+                  disabled={archiveBusy !== null}
+                  style={{ minHeight: 36, gap: 6, fontSize: 12 }}
+                  onClick={async () => {
+                    setArchiveBusy('cold');
+                    setArchiveNotice(null);
+                    try {
+                      const res = await rotateVisionColdArchive(365, false);
+                      setArchiveNotice(res.message || 'Cold archive check complete.');
+                      await fetchAll();
+                    } catch (e: any) {
+                      setArchiveNotice(e?.response?.data?.error || 'Cold archive failed.');
+                    } finally {
+                      setArchiveBusy(null);
+                    }
+                  }}
+                >
+                  Cold-Archive (&gt;365d)
+                </button>
+              </div>
+            </div>
+
+            {archiveNotice && (
+              <div style={{ marginTop: 12, padding: '10px 14px', borderRadius: 8, background: 'var(--status-completed-bg)', color: 'var(--status-completed)', fontSize: 12, fontWeight: 500 }}>
+                {archiveNotice}
+              </div>
+            )}
+          </div>
+
+          <div className="table-container" style={{ border: '1px solid var(--silk)' }}>
+            <table>
+              <thead>
+                <tr>
+                  <th>Archive File</th>
+                  <th>Type</th>
+                  <th>Size</th>
+                  <th>Saved At (IST)</th>
+                  <th>Download</th>
+                </tr>
+              </thead>
+              <tbody>
+                {!archives || archives.files.length === 0 ? (
+                  <tr>
+                    <td colSpan={5} style={{ textAlign: 'center', padding: 36, color: 'var(--ash)' }}>
+                      No archive files yet. Click <strong>Run Backup Now</strong> above (or wait for the automatic 02:00 AM IST daily backup).
+                    </td>
+                  </tr>
+                ) : (
+                  archives.files.map((f) => (
+                    <tr key={f.relativePath} style={{ borderBottom: '1px solid var(--silk)' }}>
+                      <td className="font-mono" style={{ fontSize: 12, fontWeight: 600, color: 'var(--charcoal)' }}>{f.relativePath}</td>
+                      <td>
+                        <span className={f.type === 'GZIP_ARCHIVE' ? 'badge badge-pending' : 'badge badge-completed'}>
+                          {f.type === 'GZIP_ARCHIVE' ? 'GZIP JSON' : 'CSV'}
+                        </span>
+                      </td>
+                      <td className="font-mono" style={{ fontSize: 12 }}>{(f.sizeBytes / 1024).toFixed(1)} KB</td>
+                      <td className="font-mono" style={{ fontSize: 12 }}>{formatIst(f.modifiedAt)}</td>
+                      <td>
+                        <a
+                          href={getVisionArchiveDownloadUrl(f.relativePath)}
+                          className="btn btn-secondary"
+                          style={{ minHeight: 28, padding: '0 10px', fontSize: 11, gap: 5, textDecoration: 'none' }}
+                        >
+                          <Download size={12} /> Download
+                        </a>
+                      </td>
+                    </tr>
+                  ))
+                )}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      )}
+
       {/* Higher-Authority Clearance Modal */}
       {clearingTarget && (
         <div
@@ -853,11 +983,11 @@ export default function VisionInspectionResultsPage() {
                 />
               </div>
               <div>
-                <label style={{ display: 'block', fontSize: 11, color: 'var(--slate)', marginBottom: 4 }}>Or Authority PIN</label>
+                <label style={{ display: 'block', fontSize: 11, color: 'var(--slate)', marginBottom: 4 }}>Master Key or Authority PIN</label>
                 <input
                   type="password"
                   className="input input-mono"
-                  placeholder={isAuthority ? 'Optional (Signed in as Authority)' : 'Enter Higher-Authority PIN'}
+                  placeholder="Enter Master Key or PIN..."
                   value={clearPin}
                   onChange={(e) => setClearPin(e.target.value)}
                 />

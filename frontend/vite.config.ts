@@ -12,6 +12,9 @@ export default defineConfig({
   define: {
     global: 'globalThis',  // ← THIS fixes the sockjs-client crash
   },
+  build: {
+    sourcemap: false,
+  },
   resolve: {
     alias: {
       '@': path.resolve(__dirname, './src'),

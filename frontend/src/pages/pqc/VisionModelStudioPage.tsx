@@ -101,7 +101,7 @@ export default function VisionModelStudioPage() {
   const [trainOnline, setTrainOnline] = useState(false);
   const [trainStatus, setTrainStatus] = useState<TrainingStatusResponse | null>(null);
   const [arch, setArch] = useState('efficientnet_b2');
-  const [imageSize, setImageSize] = useState(320);
+  const [imageSize, setImageSize] = useState(384);
   const [epochs, setEpochs] = useState(25);
   const [batchSize, setBatchSize] = useState(32);
   const [learningRate, setLearningRate] = useState(0.0008);
@@ -740,9 +740,10 @@ export default function VisionModelStudioPage() {
               <div>
                 <label style={{ display: 'block', fontSize: 11, color: 'var(--ash)', marginBottom: 4 }}>Resolution</label>
                 <select className="input input-mono" value={imageSize} onChange={(e) => setImageSize(Number(e.target.value))} disabled={isTrainingActive} style={{ minHeight: 38 }}>
-                  <option value={320}>320 x 320 px</option>
+                  <option value={384}>384 x 384 px (Best Thread Detail)</option>
+                  <option value={320}>320 x 320 px (Balanced)</option>
                   <option value={260}>260 x 260 px</option>
-                  <option value={224}>224 x 224 px</option>
+                  <option value={224}>224 x 224 px (Fastest)</option>
                 </select>
               </div>
               <div>

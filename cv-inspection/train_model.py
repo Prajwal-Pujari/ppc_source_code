@@ -37,7 +37,11 @@ from torch.utils.data import Dataset, DataLoader
 from torchvision import transforms
 from PIL import Image
 
-from ai_classifier import build_backbone, extract_backbone_embedding, generate_gradcam_overlay
+from ai_classifier import build_backbone, enhance_thread_contrast, extract_backbone_embedding, generate_gradcam_overlay
+try:
+    from model_security import encrypt_file_to_vault
+except Exception:
+    encrypt_file_to_vault = None
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 DATASET_DIR = os.path.join(BASE_DIR, "dataset")
@@ -77,16 +81,25 @@ def _tensor_to_bgr(tensor: torch.Tensor) -> np.ndarray:
 
 
 class ListImageDataset(Dataset):
-    def __init__(self, samples: List[Tuple[str, int]], transform=None):
+    def __init__(self, samples: List[Tuple[str, int]], transform=None, apply_thread_enhance: bool = True):
         self.samples = samples
         self.transform = transform
+        self.apply_thread_enhance = apply_thread_enhance
 
     def __len__(self):
         return len(self.samples)
 
     def __getitem__(self, idx):
         path, label = self.samples[idx]
-        img = Image.open(path).convert("RGB")
+        if self.apply_thread_enhance:
+            bgr = cv2.imread(path)
+            if bgr is not None:
+                bgr = enhance_thread_contrast(bgr)
+                img = Image.fromarray(cv2.cvtColor(bgr, cv2.COLOR_BGR2RGB))
+            else:
+                img = Image.open(path).convert("RGB")
+        else:
+            img = Image.open(path).convert("RGB")
         if self.transform is not None:
             img = self.transform(img)
         return img, label, path
@@ -331,9 +344,9 @@ def run_training(
         transforms.Resize((image_size, image_size)),
         transforms.RandomHorizontalFlip(),
         transforms.RandomVerticalFlip(),
-        transforms.RandomRotation(35),
-        transforms.ColorJitter(brightness=0.35, contrast=0.35, saturation=0.2),
-        transforms.RandomAffine(degrees=0, translate=(0.08, 0.08), scale=(0.88, 1.12)),
+        transforms.RandomRotation(180),
+        transforms.ColorJitter(brightness=0.30, contrast=0.35, saturation=0.18),
+        transforms.RandomAffine(degrees=0, translate=(0.08, 0.08), scale=(0.82, 1.15)),
         transforms.ToTensor(),
         transforms.Normalize(mean=[0.485, 0.456, 0.406], std=[0.229, 0.224, 0.225]),
     ])
@@ -344,8 +357,8 @@ def run_training(
     ])
 
     train_samples, val_samples = stratified_split(scan["samples_by_class"], active_classes, train_ratio=0.8)
-    train_ds = ListImageDataset(train_samples, transform=train_transform)
-    val_ds = ListImageDataset(val_samples, transform=val_transform)
+    train_ds = ListImageDataset(train_samples, transform=train_transform, apply_thread_enhance=True)
+    val_ds = ListImageDataset(val_samples, transform=val_transform, apply_thread_enhance=True)
 
     # Safe worker count across Windows & Ubuntu
     workers = 4 if (device.type == "cuda" and os.name != "nt") else 0
@@ -358,22 +371,34 @@ def run_training(
     num_classes = len(active_classes)
     model = build_backbone(arch, num_classes, pretrained=True).to(device)
 
-    # Freeze early stem layers while letting deeper feature blocks adapt to metal thread texture
+    # 2-Phase Transfer Learning: keep stem frozen, fine-tune deeper feature blocks with lower LR
     total_blocks = len(model.features)
-    freeze_until = int(total_blocks * 0.55)
+    freeze_until = int(total_blocks * 0.40)
+    backbone_params = []
+    head_params = list(model.classifier.parameters())
     for idx_b, block in enumerate(model.features):
         if idx_b < freeze_until:
             for p in block.parameters():
                 p.requires_grad = False
+        else:
+            backbone_params.extend(block.parameters())
 
-    # Class-weighted loss to handle imbalanced defect datasets
+    # Class-weighted CrossEntropy with subtle label smoothing (prevents overconfident false alerts)
     cls_counts = np.array([max(1, scan["counts"][c]) for c in active_classes], dtype=np.float32)
     cls_weights = cls_counts.sum() / (num_classes * cls_counts)
-    criterion = nn.CrossEntropyLoss(weight=torch.tensor(cls_weights, dtype=torch.float32, device=device))
+    criterion = nn.CrossEntropyLoss(
+        weight=torch.tensor(cls_weights, dtype=torch.float32, device=device),
+        label_smoothing=0.05,
+    )
 
-    trainable_params = [p for p in model.parameters() if p.requires_grad]
-    optimizer = optim.AdamW(trainable_params, lr=learning_rate, weight_decay=1e-4)
-    scheduler = optim.lr_scheduler.CosineAnnealingLR(optimizer, T_max=max(1, epochs), eta_min=learning_rate * 0.05)
+    optimizer = optim.AdamW(
+        [
+            {"params": backbone_params, "lr": learning_rate * 0.35},
+            {"params": head_params, "lr": learning_rate},
+        ],
+        weight_decay=1e-4,
+    )
+    scheduler = optim.lr_scheduler.CosineAnnealingLR(optimizer, T_max=max(1, epochs), eta_min=learning_rate * 0.04)
 
     use_amp = device.type == "cuda"
     amp_dtype = torch.bfloat16 if (use_amp and torch.cuda.is_bf16_supported()) else torch.float16
@@ -588,6 +613,7 @@ def run_training(
                 "image_size": image_size,
                 "val_accuracy": state["best_val_acc"],
                 "epoch": state["best_epoch"],
+                "enhance_threads": True,
                 "part_centroid": centroid.tolist() if centroid is not None else None,
                 "part_similarity_threshold": sim_thresh,
             },
@@ -614,6 +640,18 @@ def run_training(
             emit(f"Exported ONNX CPU model -> {ONNX_PATH}")
         except Exception as e:
             emit(f"ONNX export skipped ({e}) — PyTorch .pth model is ready.")
+
+        # Encrypt trained model weights into AES-256-GCM .enc vaults for secure client deployment
+        if encrypt_file_to_vault is not None:
+            try:
+                enc_ok = encrypt_file_to_vault(MODEL_PATH, MODEL_PATH + ".enc", MODEL_DIR)
+                if os.path.exists(ONNX_PATH):
+                    encrypt_file_to_vault(ONNX_PATH, ONNX_PATH + ".enc", MODEL_DIR)
+                if enc_ok:
+                    state["vault_encrypted"] = True
+                    emit("Encrypted model weights into AES-256-GCM vault (.enc) for secure client deployment.")
+            except Exception as e:
+                emit(f"Model vault encryption skipped ({e}).")
 
         meta = {
             "arch": arch,

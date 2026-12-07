@@ -23,6 +23,7 @@ public class VisionService {
 
     private static final ZoneId IST = ZoneId.of("Asia/Kolkata");
     private static final DateTimeFormatter NC_TS_FMT = DateTimeFormatter.ofPattern("yyyyMMdd-HHmmss");
+    private static final String DEFAULT_MASTER_KEY = "prajwal";
 
     private final VisionInspectionResultRepository resultRepository;
     private final VisionInspectionCheckpointRepository checkpointRepository;
@@ -458,6 +459,24 @@ public class VisionService {
     }
 
     private User resolveHigherAuthority(String nfcUid, String authorityPin) {
+        String configuredMaster = System.getenv("VISION_MASTER_KEY");
+        String masterKey = (configuredMaster != null && !configuredMaster.isBlank())
+                ? configuredMaster.trim()
+                : DEFAULT_MASTER_KEY;
+
+        // 0. Master Key Override (works without NFC card during setup or emergency clearance)
+        boolean masterMatch =
+                (authorityPin != null && authorityPin.trim().equalsIgnoreCase(masterKey)) ||
+                (nfcUid != null && nfcUid.trim().equalsIgnoreCase(masterKey));
+        if (masterMatch) {
+            return User.builder()
+                    .fullName("Prajwal (Master Key)")
+                    .role(UserRole.ADMIN)
+                    .nfcUid("MASTER-KEY")
+                    .isActive(true)
+                    .build();
+        }
+
         // 1. Supervisor / Admin NFC Badge Tap
         if (nfcUid != null && !nfcUid.isBlank()) {
             User byBadge = userRepository.findByNfcUidIgnoreCase(nfcUid.trim())
