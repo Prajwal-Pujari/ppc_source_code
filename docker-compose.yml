@@ -85,6 +85,7 @@ services:
       MINIO_SECRET_KEY: ${MINIO_SECRET_KEY:-ppc_storage_secret}
       MES_WEBSOCKET_ALLOWED_ORIGINS: "*"
       VISION_BACKUP_DIR: /var/backups/ppc-vision
+      HOST_VISION_BACKUP_DIR: ${HOST_VISION_BACKUP_DIR:-./backups/vision-archive}
     ports:
       - "9091:9091"
     volumes:

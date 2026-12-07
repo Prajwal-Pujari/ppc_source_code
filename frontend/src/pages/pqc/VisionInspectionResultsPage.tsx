@@ -32,6 +32,7 @@ import {
   triggerVisionBackupNow,
   rotateVisionColdArchive,
   getVisionArchiveDownloadUrl,
+  searchVisionColdArchives,
 } from '@/api/vision.api';
 import type {
   VisionSummaryResponse,
@@ -40,6 +41,7 @@ import type {
   VisionNfcUser,
   VisionNfcShiftSession,
   VisionArchiveListResponse,
+  ColdArchiveSearchResponse,
 } from '@/api/vision.api';
 
 type ResultsTab = 'inspections' | 'ncs' | 'repeat' | 'nfc' | 'archive';
@@ -89,6 +91,11 @@ export default function VisionInspectionResultsPage() {
   const [archives, setArchives] = useState<VisionArchiveListResponse | null>(null);
   const [archiveBusy, setArchiveBusy] = useState<string | null>(null);
   const [archiveNotice, setArchiveNotice] = useState<string | null>(null);
+  const [coldQuery, setColdQuery] = useState('');
+  const [coldYear, setColdYear] = useState('');
+  const [coldResultFilter, setColdResultFilter] = useState<'ALL' | 'PASS' | 'FAIL'>('ALL');
+  const [coldSearching, setColdSearching] = useState(false);
+  const [coldSearchRes, setColdSearchRes] = useState<ColdArchiveSearchResponse | null>(null);
   const [loading, setLoading] = useState(true);
 
   const [expandedRow, setExpandedRow] = useState<string | null>(null);
@@ -510,9 +517,19 @@ export default function VisionInspectionResultsPage() {
                             CHECKPOINT VERIFICATION BREAKDOWN
                           </div>
                           <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(260px, 1fr))', gap: 10 }}>
-                            {(r.checkpoints || []).map((cp, idx) => {
+                            {(r.checkpoints || [])
+                              .filter((cp) => {
+                                const cid = (cp.checkpointId || '').toUpperCase();
+                                const cname = (cp.checkpointName || cp.name || '').toLowerCase();
+                                return cid !== 'THD_M6_1' && cid !== 'THD_M6_2' && !cname.includes('(inferred)');
+                              })
+                              .map((cp, idx) => {
                               const status = cp.resultStatus || cp.result || 'PASS';
                               const pass = status === 'PASS';
+                              const displayName =
+                                (cp.checkpointId || '').toUpperCase() === 'THD_M6_3'
+                                  ? 'M6 Threaded Hole'
+                                  : cp.checkpointName || cp.name;
                               return (
                                 <div
                                   key={cp.id || idx}
@@ -529,7 +546,7 @@ export default function VisionInspectionResultsPage() {
                                 >
                                   <div>
                                     <div style={{ fontSize: 13, fontWeight: 600, color: 'var(--charcoal)' }}>
-                                      {cp.checkpointName || cp.name}
+                                      {displayName}
                                     </div>
                                     <div className="font-mono" style={{ fontSize: 10, color: 'var(--ash)' }}>
                                       {cp.balloon || '—'} · Expects {cp.expectedClass}
@@ -866,11 +883,15 @@ export default function VisionInspectionResultsPage() {
                   disabled={archiveBusy !== null}
                   style={{ minHeight: 36, gap: 6, fontSize: 12 }}
                   onClick={async () => {
+                    const ok = window.confirm(
+                      'Move inspections older than 365 days into compressed Cold Archive (.json.gz) and free those rows from the hot database?\n\nYou will still be able to search them anytime using Deep Cold-Archive Search below.'
+                    );
+                    if (!ok) return;
                     setArchiveBusy('cold');
                     setArchiveNotice(null);
                     try {
-                      const res = await rotateVisionColdArchive(365, false);
-                      setArchiveNotice(res.message || 'Cold archive check complete.');
+                      const res = await rotateVisionColdArchive(365, true);
+                      setArchiveNotice(res.message || 'Cold archive rotation complete.');
                       await fetchAll();
                     } catch (e: any) {
                       setArchiveNotice(e?.response?.data?.error || 'Cold archive failed.');
@@ -879,7 +900,7 @@ export default function VisionInspectionResultsPage() {
                     }
                   }}
                 >
-                  Cold-Archive (&gt;365d)
+                  Cold-Archive &amp; Free Space (&gt;365d)
                 </button>
               </div>
             </div>
@@ -887,6 +908,135 @@ export default function VisionInspectionResultsPage() {
             {archiveNotice && (
               <div style={{ marginTop: 12, padding: '10px 14px', borderRadius: 8, background: 'var(--status-completed-bg)', color: 'var(--status-completed)', fontSize: 12, fontWeight: 500 }}>
                 {archiveNotice}
+              </div>
+            )}
+          </div>
+
+          {/* ── On-Demand Deep Cold-Archive Search (5–10+ Year History) ── */}
+          <div className="card" style={{ padding: 20, border: '1px solid var(--silk)' }}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 10, marginBottom: 14 }}>
+              <div>
+                <h3 style={{ fontSize: 15, fontWeight: 600, color: 'var(--charcoal)', margin: 0 }}>
+                  Deep Cold-Archive Search (Multi-Year History)
+                </h3>
+                <p style={{ fontSize: 11, color: 'var(--ash)', margin: '3px 0 0' }}>
+                  Streams compressed archives on demand without loading old years into the fast hot database.
+                </p>
+              </div>
+              {coldSearchRes && (
+                <span className="badge badge-queued font-mono" style={{ fontSize: 11 }}>
+                  {coldSearchRes.matchCount} match(es) · {coldSearchRes.filesScanned} file(s) · {coldSearchRes.recordsScanned} recs · {coldSearchRes.durationMs} ms
+                </span>
+              )}
+            </div>
+
+            <form
+              onSubmit={async (e) => {
+                e.preventDefault();
+                setColdSearching(true);
+                try {
+                  const res = await searchVisionColdArchives({
+                    query: coldQuery.trim(),
+                    year: coldYear,
+                    result: coldResultFilter,
+                    limit: 150,
+                  });
+                  setColdSearchRes(res);
+                } catch (err: any) {
+                  setArchiveNotice(err?.response?.data?.error || 'Cold archive search failed.');
+                } finally {
+                  setColdSearching(false);
+                }
+              }}
+              style={{ display: 'flex', gap: 10, flexWrap: 'wrap', alignItems: 'center' }}
+            >
+              <div style={{ position: 'relative', flex: '1 1 240px' }}>
+                <Search size={14} color="var(--ash)" style={{ position: 'absolute', left: 10, top: '50%', transform: 'translateY(-50%)' }} />
+                <input
+                  className="input input-mono"
+                  style={{ paddingLeft: 32, minHeight: 36, fontSize: 12 }}
+                  placeholder="Search 1–10 yr old Data Matrix, Part ID, Operator, NC Code..."
+                  value={coldQuery}
+                  onChange={(e) => setColdQuery(e.target.value)}
+                />
+              </div>
+              <input
+                className="input input-mono"
+                style={{ width: 100, minHeight: 36, fontSize: 12 }}
+                placeholder="Year (2026)"
+                value={coldYear}
+                onChange={(e) => setColdYear(e.target.value.replace(/[^0-9]/g, '').slice(0, 4))}
+              />
+              <select
+                className="input"
+                style={{ width: 115, minHeight: 36, fontSize: 12 }}
+                value={coldResultFilter}
+                onChange={(e) => setColdResultFilter(e.target.value as 'ALL' | 'PASS' | 'FAIL')}
+              >
+                <option value="ALL">All Results</option>
+                <option value="PASS">PASS Only</option>
+                <option value="FAIL">FAIL Only</option>
+              </select>
+              <button
+                type="submit"
+                className="btn btn-primary"
+                disabled={coldSearching}
+                style={{ minHeight: 36, padding: '0 16px', fontSize: 12, gap: 6 }}
+              >
+                <Search size={13} /> {coldSearching ? 'Scanning Archives...' : 'Search Cold Archives'}
+              </button>
+            </form>
+
+            {coldSearchRes && (
+              <div className="table-container" style={{ marginTop: 14, border: '1px solid var(--silk)' }}>
+                <table>
+                  <thead>
+                    <tr>
+                      <th>Inspected At (IST)</th>
+                      <th>Data Matrix / Part</th>
+                      <th>Operator &amp; Shift</th>
+                      <th>Verdict</th>
+                      <th>Source Archive</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {coldSearchRes.matches.length === 0 ? (
+                      <tr>
+                        <td colSpan={5} style={{ textAlign: 'center', padding: 24, color: 'var(--ash)' }}>
+                          No historical archive records matched your filter.
+                        </td>
+                      </tr>
+                    ) : (
+                      coldSearchRes.matches.map((m, i) => (
+                        <tr key={`${m.dataMatrix}-${m.inspectedAt}-${i}`} style={{ borderBottom: '1px solid var(--silk)' }}>
+                          <td className="font-mono" style={{ fontSize: 11 }}>{formatIst(m.inspectedAt)}</td>
+                          <td>
+                            <div className="font-mono" style={{ fontSize: 12, fontWeight: 600, color: 'var(--charcoal)' }}>
+                              {m.dataMatrix || m.partId}
+                            </div>
+                            <div className="font-mono" style={{ fontSize: 10, color: 'var(--ash)' }}>
+                              {m.partId} · Attempt #{m.scanAttempt}
+                            </div>
+                          </td>
+                          <td>
+                            <div style={{ fontSize: 12, color: 'var(--charcoal)' }}>{m.operatorName || 'Unassigned'}</div>
+                            <div className="font-mono" style={{ fontSize: 10, color: 'var(--ash)' }}>{m.shiftName || '—'}</div>
+                          </td>
+                          <td>
+                            {m.overallResult === 'PASS' ? (
+                              <span className="badge badge-completed">PASS</span>
+                            ) : (
+                              <span className="badge badge-rejected">FAIL ({m.defectsFound})</span>
+                            )}
+                          </td>
+                          <td className="font-mono" style={{ fontSize: 10, color: 'var(--ash)' }}>
+                            {m.sourceArchive}
+                          </td>
+                        </tr>
+                      ))
+                    )}
+                  </tbody>
+                </table>
               </div>
             )}
           </div>

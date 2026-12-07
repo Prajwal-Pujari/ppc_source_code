@@ -5,6 +5,7 @@ import com.mes.factory.entity.postgres.VisionInspectionResult;
 import com.mes.factory.entity.postgres.VisionNcEscalation;
 import com.mes.factory.entity.postgres.VisionNfcShiftSession;
 import com.mes.factory.service.VisionArchiveService;
+import com.mes.factory.service.VisionEmailService;
 import com.mes.factory.service.VisionService;
 import org.springframework.core.io.FileSystemResource;
 import org.springframework.core.io.Resource;
@@ -13,6 +14,7 @@ import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.*;
+import org.springframework.web.multipart.MultipartFile;
 
 import java.nio.file.Path;
 import java.util.Collections;
@@ -27,11 +29,13 @@ public class VisionController {
 
     private final VisionService visionService;
     private final VisionArchiveService archiveService;
+    private final VisionEmailService emailService;
     private static Process scannerProcess;
 
-    public VisionController(VisionService visionService, VisionArchiveService archiveService) {
+    public VisionController(VisionService visionService, VisionArchiveService archiveService, VisionEmailService emailService) {
         this.visionService = visionService;
         this.archiveService = archiveService;
+        this.emailService = emailService;
     }
 
     // -------------------------------------------------------------------------
@@ -180,8 +184,87 @@ public class VisionController {
     }
 
     // -------------------------------------------------------------------------
+    // System Administrator / Developer: Purge All Vision Operational Data
+    // -------------------------------------------------------------------------
+    @PostMapping("/admin/purge-all")
+    public ResponseEntity<?> purgeAllVisionData(@RequestBody Map<String, String> body) {
+        try {
+            String masterKey = body != null ? body.get("masterKey") : null;
+            return ResponseEntity.ok(visionService.purgeAllVisionData(masterKey));
+        } catch (SecurityException ex) {
+            return ResponseEntity.status(HttpStatus.FORBIDDEN)
+                    .body(Collections.singletonMap("error", ex.getMessage()));
+        } catch (Exception ex) {
+            return ResponseEntity.internalServerError()
+                    .body(Collections.singletonMap("error", "Purge failed: " + ex.getMessage()));
+        }
+    }
+
+    // -------------------------------------------------------------------------
+    // GoDaddy / SMTP Email Escalation Configuration & Test
+    // -------------------------------------------------------------------------
+    @GetMapping("/email-settings")
+    public ResponseEntity<Map<String, Object>> getEmailSettings() {
+        return ResponseEntity.ok(emailService.getSettingsDto());
+    }
+
+    @PutMapping("/email-settings")
+    public ResponseEntity<Map<String, Object>> saveEmailSettings(@RequestBody Map<String, Object> body) {
+        return ResponseEntity.ok(emailService.saveSettings(body));
+    }
+
+    @PostMapping("/email-settings/test")
+    public ResponseEntity<?> sendTestEmail(@RequestBody(required = false) Map<String, String> body) {
+        try {
+            String recipient = body != null ? body.get("recipient") : null;
+            emailService.sendTestEmail(recipient);
+            return ResponseEntity.ok(Collections.singletonMap("message", "Test email sent successfully via SMTP."));
+        } catch (Exception ex) {
+            return ResponseEntity.badRequest()
+                    .body(Collections.singletonMap("error", "SMTP test failed: " + ex.getMessage()));
+        }
+    }
+
+    // -------------------------------------------------------------------------
     // Multi-Year Data Archiving & Allocated Backup Folder Endpoints
     // -------------------------------------------------------------------------
+    @GetMapping("/archive/settings")
+    public ResponseEntity<Map<String, Object>> getArchiveSettings() {
+        return ResponseEntity.ok(archiveService.getBackupSettingsDto());
+    }
+
+    @PutMapping("/archive/settings")
+    public ResponseEntity<?> saveArchiveSettings(@RequestBody Map<String, Object> body) {
+        try {
+            return ResponseEntity.ok(archiveService.saveBackupSettings(body));
+        } catch (Exception ex) {
+            return ResponseEntity.badRequest()
+                    .body(Collections.singletonMap("error", ex.getMessage()));
+        }
+    }
+
+    @GetMapping("/archive/browse")
+    public ResponseEntity<?> browseArchiveFolders(@RequestParam(required = false) String path) {
+        try {
+            return ResponseEntity.ok(archiveService.browseDirectories(path));
+        } catch (Exception ex) {
+            return ResponseEntity.badRequest()
+                    .body(Collections.singletonMap("error", ex.getMessage()));
+        }
+    }
+
+    @PostMapping("/archive/mkdir")
+    public ResponseEntity<?> createArchiveFolder(@RequestBody Map<String, String> body) {
+        try {
+            String parentPath = body != null ? body.get("parentPath") : null;
+            String folderName = body != null ? body.get("folderName") : null;
+            return ResponseEntity.ok(archiveService.createFolder(parentPath, folderName));
+        } catch (Exception ex) {
+            return ResponseEntity.badRequest()
+                    .body(Collections.singletonMap("error", ex.getMessage()));
+        }
+    }
+
     @GetMapping("/archive/list")
     public ResponseEntity<Map<String, Object>> listArchives() {
         return ResponseEntity.ok(archiveService.listArchives());
@@ -210,6 +293,16 @@ public class VisionController {
         }
     }
 
+    @GetMapping("/archive/search")
+    public ResponseEntity<Map<String, Object>> searchColdArchives(
+            @RequestParam(required = false, defaultValue = "") String query,
+            @RequestParam(required = false, defaultValue = "") String year,
+            @RequestParam(required = false, defaultValue = "ALL") String result,
+            @RequestParam(defaultValue = "100") int limit
+    ) {
+        return ResponseEntity.ok(archiveService.searchColdArchives(query, year, result, limit));
+    }
+
     @GetMapping("/archive/download")
     public ResponseEntity<?> downloadArchive(@RequestParam String path) {
         try {
@@ -222,6 +315,30 @@ public class VisionController {
         } catch (SecurityException | IllegalArgumentException ex) {
             return ResponseEntity.status(HttpStatus.BAD_REQUEST)
                     .body(Collections.singletonMap("error", ex.getMessage()));
+        }
+    }
+
+    @PostMapping("/archive/restore-path")
+    public ResponseEntity<?> restoreArchiveFromPath(@RequestBody Map<String, String> body) {
+        try {
+            String path = body != null ? body.get("path") : null;
+            return ResponseEntity.ok(archiveService.restoreFromArchivePath(path));
+        } catch (Exception ex) {
+            return ResponseEntity.badRequest()
+                    .body(Collections.singletonMap("error", "Restore failed: " + ex.getMessage()));
+        }
+    }
+
+    @PostMapping("/archive/restore-upload")
+    public ResponseEntity<?> restoreArchiveFromUpload(@RequestParam("file") MultipartFile file) {
+        try {
+            if (file == null || file.isEmpty()) {
+                return ResponseEntity.badRequest().body(Collections.singletonMap("error", "Backup file is required."));
+            }
+            return ResponseEntity.ok(archiveService.restoreFromStream(file.getInputStream(), file.getOriginalFilename()));
+        } catch (Exception ex) {
+            return ResponseEntity.badRequest()
+                    .body(Collections.singletonMap("error", "Restore failed: " + ex.getMessage()));
         }
     }
 

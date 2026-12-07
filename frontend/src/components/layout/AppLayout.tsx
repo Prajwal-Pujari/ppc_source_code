@@ -47,24 +47,16 @@ const navSections = [
   {
     title: 'Intelligence',
     items: [
+      { label: 'Vision Intelligence', path: '/pqc/vision-intelligence', icon: BarChart3, roles: ['ADMIN', 'SUPERVISOR', 'QUALITY_INSPECTOR', 'VIEWER'] },
       { label: 'Analytics', path: '/analytics', icon: BarChart3, roles: ['ADMIN', 'SUPERVISOR'] },
       { label: 'Operations Tracking', path: '/operations-tracking', icon: Wrench, roles: ['ADMIN', 'SUPERVISOR', 'QUALITY_INSPECTOR'] },
       { label: 'Reports', path: '/reports', icon: FileText, roles: ['ADMIN', 'SUPERVISOR', 'QUALITY_INSPECTOR'] },
     ],
   },
   {
-    title: 'Master Data',
-    items: [
-      { label: 'Gauge Master', path: '/master/gauges', icon: Database, roles: ['ADMIN'] },
-      { label: 'Operations', path: '/master/operations', icon: Wrench, roles: ['ADMIN'] },
-      { label: 'Customers', path: '/master/customers', icon: Users, roles: ['ADMIN'] },
-    ],
-  },
-  {
     title: 'System',
     items: [
       { label: 'Users', path: '/settings/users', icon: Settings, roles: ['ADMIN'] },
-      { label: 'IS 3455 Tables', path: '/settings/is3455', icon: Database, roles: ['ADMIN'] },
       { label: 'Settings', path: '/settings', icon: Settings, roles: ['ADMIN'] },
     ],
   },

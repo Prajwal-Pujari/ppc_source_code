@@ -8,8 +8,8 @@ interface UiState {
 }
 
 export const useUiStore = create<UiState>((set) => ({
-  sidebarOpen: true,
-  currentPageTitle: 'Dashboard',
+  sidebarOpen: typeof window !== 'undefined' ? window.innerWidth > 1024 : true,
+  currentPageTitle: 'AQS-Vision System',
   toggleSidebar: () => set((s) => ({ sidebarOpen: !s.sidebarOpen })),
   setPageTitle: (title) => set({ currentPageTitle: title }),
 }));

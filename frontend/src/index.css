@@ -397,6 +397,21 @@ tbody tr:hover {
     width: 100% !important;
     overflow: visible !important;
   }
+
+  /* AQS-Vision Mobile & Tablet Optimizations */
+  main {
+    padding: 12px !important;
+  }
+  .quad-grid {
+    grid-template-columns: 1fr !important;
+    grid-template-rows: auto !important;
+  }
+  .quad-grid > div {
+    min-height: 240px !important;
+  }
+  .quad-unlock-form {
+    grid-template-columns: 1fr !important;
+  }
 }
 
 /* Print Styles */

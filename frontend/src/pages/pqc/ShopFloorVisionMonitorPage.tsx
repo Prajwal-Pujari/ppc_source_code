@@ -390,15 +390,17 @@ export default function ShopFloorVisionMonitorPage() {
     >
       {/* Minimal Top Instrument Bar */}
       <div
+        className="quad-header"
         style={{
-          height: 52,
-          padding: '0 20px',
+          minHeight: 52,
+          padding: '8px 16px',
           background: '#181715',
           borderBottom: '1px solid rgba(255,255,255,0.08)',
           display: 'flex',
           alignItems: 'center',
           justifyContent: 'space-between',
-          gap: 16,
+          flexWrap: 'wrap',
+          gap: 10,
         }}
       >
         <div style={{ display: 'flex', alignItems: 'center', gap: 16 }}>
@@ -453,8 +455,9 @@ export default function ShopFloorVisionMonitorPage() {
         </div>
       </div>
 
-      {/* 2x2 Precision Quad Camera Grid */}
+      {/* 2x2 Precision Quad Camera Grid (Stacks cleanly on Mobile / Tablet) */}
       <div
+        className="quad-grid"
         style={{
           flex: 1,
           display: 'grid',
@@ -463,6 +466,7 @@ export default function ShopFloorVisionMonitorPage() {
           gap: 10,
           padding: 10,
           minHeight: 0,
+          overflowY: 'auto',
         }}
       >
         {SABRE_CHECKPOINTS.map((cp) => {
@@ -650,6 +654,7 @@ export default function ShopFloorVisionMonitorPage() {
 
           <form
             onSubmit={handleUnlock}
+            className="quad-unlock-form"
             style={{
               marginTop: 20,
               width: '100%',

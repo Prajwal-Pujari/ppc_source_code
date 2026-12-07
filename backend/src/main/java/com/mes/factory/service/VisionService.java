@@ -32,6 +32,7 @@ public class VisionService {
     private final UserRepository userRepository;
     private final FactoryRepository factoryRepository;
     private final MesEventPublisher eventPublisher;
+    private final VisionEmailService emailService;
 
     public VisionService(
             VisionInspectionResultRepository resultRepository,
@@ -40,7 +41,8 @@ public class VisionService {
             VisionNcEscalationRepository escalationRepository,
             UserRepository userRepository,
             FactoryRepository factoryRepository,
-            MesEventPublisher eventPublisher
+            MesEventPublisher eventPublisher,
+            VisionEmailService emailService
     ) {
         this.resultRepository = resultRepository;
         this.checkpointRepository = checkpointRepository;
@@ -49,6 +51,7 @@ public class VisionService {
         this.userRepository = userRepository;
         this.factoryRepository = factoryRepository;
         this.eventPublisher = eventPublisher;
+        this.emailService = emailService;
     }
 
     public String detectCurrentShift() {
@@ -399,8 +402,10 @@ public class VisionService {
 
             createdEscalation = escalationRepository.save(createdEscalation);
             notifyHigherAuthority(createdEscalation, isRepeatNc);
+            emailService.sendNcEscalationAsync(createdEscalation, isRepeatNc);
         } else if (isRepeatNc) {
             notifyRepeatNcReturn(savedResult, priorNcCode);
+            emailService.sendRepeatNcReturnAsync(savedResult, priorNcCode);
         }
 
         Map<String, Object> response = new LinkedHashMap<>();
@@ -455,6 +460,7 @@ public class VisionService {
 
         VisionNcEscalation saved = escalationRepository.save(esc);
         notifyNcCleared(saved);
+        emailService.sendNcClearedAsync(saved);
         return saved;
     }
 
@@ -523,6 +529,42 @@ public class VisionService {
                     user.getFullName() + " (" + user.getRole() + ") does not have Higher Authority clearance privileges (requires SUPERVISOR or ADMIN)."
             );
         }
+    }
+
+    // -------------------------------------------------------------------------
+    // System Administrator / Developer: Purge All Vision Operational Data
+    // -------------------------------------------------------------------------
+    @Transactional
+    public Map<String, Object> purgeAllVisionData(String masterKeyInput) {
+        String configuredMaster = System.getenv("VISION_MASTER_KEY");
+        String expectedKey = (configuredMaster != null && !configuredMaster.isBlank())
+                ? configuredMaster.trim()
+                : DEFAULT_MASTER_KEY;
+
+        if (masterKeyInput == null || !masterKeyInput.trim().equalsIgnoreCase(expectedKey)) {
+            throw new SecurityException("Invalid Master Key. System Administrator Master Key is required to purge all vision data.");
+        }
+
+        long ncs = escalationRepository.count();
+        long checkpoints = checkpointRepository.count();
+        long inspections = resultRepository.count();
+        long sessions = shiftSessionRepository.count();
+
+        escalationRepository.deleteAllInBatch();
+        checkpointRepository.deleteAllInBatch();
+        resultRepository.deleteAllInBatch();
+        shiftSessionRepository.deleteAllInBatch();
+
+        Map<String, Object> out = new LinkedHashMap<>();
+        out.put("deletedInspections", inspections);
+        out.put("deletedCheckpoints", checkpoints);
+        out.put("deletedEscalations", ncs);
+        out.put("deletedShiftSessions", sessions);
+        out.put("message", String.format(
+                "System purged cleanly: deleted %d inspections, %d checkpoints, %d NC escalations, and %d shift sessions. Saved backups on disk were preserved.",
+                inspections, checkpoints, ncs, sessions
+        ));
+        return out;
     }
 
     // -------------------------------------------------------------------------

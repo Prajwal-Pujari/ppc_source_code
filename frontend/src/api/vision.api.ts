@@ -8,25 +8,45 @@ import api from '@/lib/axios';
 const CAMERA_URL_KEY = 'ppc_vision_camera_engine_url';
 const TRAIN_URL_KEY = 'ppc_vision_training_engine_url';
 
-export const DEFAULT_LOCAL_ENGINE_URL = 'http://localhost:8050';
+export function getDynamicHostEngineUrl(): string {
+  if (typeof window !== 'undefined' && window.location?.hostname) {
+    return `http://${window.location.hostname}:8050`;
+  }
+  return 'http://localhost:8050';
+}
+
+export const DEFAULT_LOCAL_ENGINE_URL = getDynamicHostEngineUrl();
 export const DEFAULT_TARS_GPU_URL = 'http://100.85.73.117:8050';
 
 export function getCameraEngineUrl(): string {
-  return (localStorage.getItem(CAMERA_URL_KEY) || DEFAULT_LOCAL_ENGINE_URL).replace(/\/+$/, '');
+  const saved = localStorage.getItem(CAMERA_URL_KEY);
+  // If user is browsing from a phone/tablet over LAN/Static IP, don't get stuck on saved 'localhost'
+  if (saved && typeof window !== 'undefined' && window.location.hostname !== 'localhost' && window.location.hostname !== '127.0.0.1') {
+    if (saved.includes('localhost') || saved.includes('127.0.0.1')) {
+      return getDynamicHostEngineUrl();
+    }
+  }
+  return (saved || getDynamicHostEngineUrl()).replace(/\/+$/, '');
 }
 
 export function setCameraEngineUrl(url: string): string {
-  const clean = (url || DEFAULT_LOCAL_ENGINE_URL).trim().replace(/\/+$/, '');
+  const clean = (url || getDynamicHostEngineUrl()).trim().replace(/\/+$/, '');
   localStorage.setItem(CAMERA_URL_KEY, clean);
   return clean;
 }
 
 export function getTrainingEngineUrl(): string {
-  return (localStorage.getItem(TRAIN_URL_KEY) || DEFAULT_LOCAL_ENGINE_URL).replace(/\/+$/, '');
+  const saved = localStorage.getItem(TRAIN_URL_KEY);
+  if (saved && typeof window !== 'undefined' && window.location.hostname !== 'localhost' && window.location.hostname !== '127.0.0.1') {
+    if (saved.includes('localhost') || saved.includes('127.0.0.1')) {
+      return getDynamicHostEngineUrl();
+    }
+  }
+  return (saved || getDynamicHostEngineUrl()).replace(/\/+$/, '');
 }
 
 export function setTrainingEngineUrl(url: string): string {
-  const clean = (url || DEFAULT_LOCAL_ENGINE_URL).trim().replace(/\/+$/, '');
+  const clean = (url || getDynamicHostEngineUrl()).trim().replace(/\/+$/, '');
   localStorage.setItem(TRAIN_URL_KEY, clean);
   return clean;
 }
@@ -49,17 +69,13 @@ export interface SabreCheckpointSpec {
 export const SABRE_CHECKPOINTS: SabreCheckpointSpec[] = [
   {
     id: 'THD_M6_3',
-    name: 'M6 Threaded Hole #3 (Primary)',
-    shortName: 'M6 Thread #3',
+    name: 'M6 Threaded Hole',
+    shortName: 'M6 Thread',
     balloon: 'Balloons 70-73',
     expectedClass: 'thread_present',
     missingClass: 'thread_missing',
     cameraSlot: 'CAM-1',
-    guidance: 'Center M6 Threaded Hole #3 in the optical reticle. Passing automatically verifies M6 #1 & #2 by operation inference.',
-    infersCheckpoints: [
-      { id: 'THD_M6_1', name: 'M6 Threaded Hole #1 (Inferred)', balloon: 'Balloons 70-73' },
-      { id: 'THD_M6_2', name: 'M6 Threaded Hole #2 (Inferred)', balloon: 'Balloons 70-73' },
-    ],
+    guidance: 'Center the M6 Threaded Hole in the optical reticle for thread verification.',
   },
   {
     id: 'THD_FLANGE_BORE',
@@ -408,6 +424,68 @@ export const getNfcUsers = () =>
 export const updateUserNfcBadge = (userId: string, payload: { nfcUid?: string; authorityPin?: string }) =>
   api.put(`/vision/nfc/users/${userId}`, payload).then((r) => r.data);
 
+export interface VisionEmailSettingsDto {
+  enabled: boolean;
+  smtpHost: string;
+  smtpPort: number;
+  useSsl: boolean;
+  smtpUsername: string;
+  smtpPassword?: string;
+  hasPassword?: boolean;
+  fromEmail: string;
+  fromName: string;
+  recipientEmails: string;
+  sendOnNcLock: boolean;
+  sendOnRepeatNc: boolean;
+  sendOnNcCleared: boolean;
+}
+
+export const getVisionEmailSettings = () =>
+  api.get<VisionEmailSettingsDto>('/vision/email-settings').then((r) => r.data);
+
+export const saveVisionEmailSettings = (payload: Partial<VisionEmailSettingsDto>) =>
+  api.put<VisionEmailSettingsDto>('/vision/email-settings', payload).then((r) => r.data);
+
+export const sendVisionTestEmail = (recipient?: string) =>
+  api.post<{ message: string }>('/vision/email-settings/test', recipient ? { recipient } : {}).then((r) => r.data);
+
+export interface VisionBackupSettingsDto {
+  backupDir: string;
+  folderLabel: string;
+  filePrefix: string;
+  includeCsv: boolean;
+  includeJsonGz: boolean;
+  autoBackupEnabled: boolean;
+  retentionDays: number;
+  resolvedRootPath?: string;
+  resolvedTargetPath?: string;
+  hostBackupDir?: string;
+  hostTargetPath?: string;
+  hostMountHint?: string;
+  schedule?: string;
+  updatedAt?: string | null;
+}
+
+export interface VisionFolderBrowseResponse {
+  currentPath: string;
+  parentPath: string | null;
+  defaultRoot: string;
+  writable: boolean;
+  folders: Array<{ name: string; path: string; writable: boolean }>;
+}
+
+export const getVisionBackupSettings = () =>
+  api.get<VisionBackupSettingsDto>('/vision/archive/settings').then((r) => r.data);
+
+export const saveVisionBackupSettings = (payload: Partial<VisionBackupSettingsDto>) =>
+  api.put<VisionBackupSettingsDto>('/vision/archive/settings', payload).then((r) => r.data);
+
+export const browseVisionBackupFolders = (path?: string) =>
+  api.get<VisionFolderBrowseResponse>('/vision/archive/browse', { params: path ? { path } : {} }).then((r) => r.data);
+
+export const createVisionBackupFolder = (parentPath: string, folderName: string) =>
+  api.post<VisionFolderBrowseResponse>('/vision/archive/mkdir', { parentPath, folderName }).then((r) => r.data);
+
 export const getVisionArchives = () =>
   api.get<VisionArchiveListResponse>('/vision/archive/list').then((r) => r.data);
 
@@ -419,6 +497,76 @@ export const rotateVisionColdArchive = (olderThanDays = 365, pruneHotTable = fal
 
 export const getVisionArchiveDownloadUrl = (relativePath: string) =>
   `/api/v1/vision/archive/download?path=${encodeURIComponent(relativePath)}`;
+
+export interface VisionArchiveRestoreResponse {
+  sourceFile: string;
+  restoredInspections: number;
+  skippedInspections: number;
+  restoredEscalations: number;
+  skippedEscalations: number;
+  restoredSessions: number;
+  skippedSessions: number;
+  message: string;
+}
+
+export const restoreVisionArchiveFromPath = (path: string) =>
+  api.post<VisionArchiveRestoreResponse>('/vision/archive/restore-path', { path }).then((r) => r.data);
+
+export const restoreVisionArchiveUpload = (file: File) => {
+  const fd = new FormData();
+  fd.append('file', file);
+  return api
+    .post<VisionArchiveRestoreResponse>('/vision/archive/restore-upload', fd, {
+      headers: { 'Content-Type': 'multipart/form-data' },
+    })
+    .then((r) => r.data);
+};
+
+export interface ColdArchiveSearchMatch {
+  partId: string;
+  dataMatrix: string;
+  overallResult: string;
+  inspectedAt: string;
+  defectsFound: number;
+  operatorName: string;
+  shiftName: string;
+  scanAttempt: number;
+  isRepeatNc: boolean;
+  priorNcCode?: string | null;
+  sourceArchive: string;
+  isColdArchive: boolean;
+}
+
+export interface ColdArchiveSearchResponse {
+  query: string;
+  year: string;
+  result: string;
+  filesScanned: number;
+  recordsScanned: number;
+  matchCount: number;
+  truncated: boolean;
+  durationMs: number;
+  availableYears: string[];
+  matches: ColdArchiveSearchMatch[];
+}
+
+export const searchVisionColdArchives = (params: {
+  query?: string;
+  year?: string;
+  result?: string;
+  limit?: number;
+}) => api.get<ColdArchiveSearchResponse>('/vision/archive/search', { params }).then((r) => r.data);
+
+export const purgeAllVisionData = (masterKey: string) =>
+  api
+    .post<{
+      deletedInspections: number;
+      deletedCheckpoints: number;
+      deletedEscalations: number;
+      deletedShiftSessions: number;
+      message: string;
+    }>('/vision/admin/purge-all', { masterKey })
+    .then((r) => r.data);
 
 // ============================================================================
 // Python Optical & GPU Engine API Calls (Local Camera OR TARS GPU Server)
