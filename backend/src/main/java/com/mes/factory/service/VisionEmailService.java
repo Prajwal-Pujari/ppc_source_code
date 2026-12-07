@@ -118,9 +118,19 @@ public class VisionEmailService {
 
     public void sendNcEscalationAsync(VisionNcEscalation esc, boolean isRepeat) {
         VisionEmailSettings s = getOrInitSettings();
-        if (!Boolean.TRUE.equals(s.getEnabled()) || !Boolean.TRUE.equals(s.getSendOnNcLock())) return;
+        if (!Boolean.TRUE.equals(s.getEnabled())) {
+            log.warn("NC escalation email skipped for {}: email alerts are disabled (enabled=false) in Settings.", esc.getNcCode());
+            return;
+        }
+        if (!Boolean.TRUE.equals(s.getSendOnNcLock())) {
+            log.warn("NC escalation email skipped for {}: sendOnNcLock=false in Settings.", esc.getNcCode());
+            return;
+        }
         List<String> recipients = parseRecipients(s.getRecipientEmails());
-        if (recipients.isEmpty()) return;
+        if (recipients.isEmpty()) {
+            log.warn("NC escalation email skipped for {}: no recipientEmails configured.", esc.getNcCode());
+            return;
+        }
 
         String subject = (isRepeat ? "[REPEAT-NC STOP] " : "[LINE-STOP NC] ")
                 + esc.getNcCode() + " — " + esc.getMissingOperationName() + " (" + esc.getDataMatrix() + ")";
@@ -143,16 +153,22 @@ public class VisionEmailService {
             try {
                 sendHtmlNow(s, recipients, subject, html);
             } catch (Exception e) {
-                log.error("Failed to send NC escalation email for {}: {}", esc.getNcCode(), e.getMessage());
+                log.error("Failed to send NC escalation email for {}: {}", esc.getNcCode(), e.getMessage(), e);
             }
         });
     }
 
     public void sendRepeatNcReturnAsync(VisionInspectionResult res, String priorNcCode) {
         VisionEmailSettings s = getOrInitSettings();
-        if (!Boolean.TRUE.equals(s.getEnabled()) || !Boolean.TRUE.equals(s.getSendOnRepeatNc())) return;
+        if (!Boolean.TRUE.equals(s.getEnabled()) || !Boolean.TRUE.equals(s.getSendOnRepeatNc())) {
+            log.info("Repeat-NC email skipped (enabled={}, sendOnRepeatNc={}).", s.getEnabled(), s.getSendOnRepeatNc());
+            return;
+        }
         List<String> recipients = parseRecipients(s.getRecipientEmails());
-        if (recipients.isEmpty()) return;
+        if (recipients.isEmpty()) {
+            log.warn("Repeat-NC email skipped: no recipientEmails configured.");
+            return;
+        }
 
         String subject = "[REPEAT-NC REWORK SCAN] " + res.getDataMatrix() + " — " + res.getOverallResult();
         String body = "<table style='width:100%;border-collapse:collapse;font-size:13px;'>" +

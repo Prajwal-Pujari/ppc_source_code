@@ -192,9 +192,24 @@ export default function SettingsPage() {
     setSavingEmail(true);
     setEmailNotice(null);
     try {
-      const saved = await saveVisionEmailSettings(emailCfg);
+      // Auto-enable alerts if user entered valid SMTP + recipients while toggle was still at initial default OFF
+      const payload = { ...emailCfg };
+      if (
+        !payload.enabled &&
+        payload.smtpUsername.trim() &&
+        payload.recipientEmails.trim() &&
+        (payload.sendOnNcLock || payload.sendOnRepeatNc || payload.sendOnNcCleared)
+      ) {
+        payload.enabled = true;
+      }
+      const saved = await saveVisionEmailSettings(payload);
       setEmailCfg({ ...saved, smtpPassword: '' });
-      setEmailNotice({ type: 'ok', text: 'GoDaddy SMTP email configuration saved successfully.' });
+      setEmailNotice({
+        type: 'ok',
+        text: saved.enabled
+          ? 'GoDaddy SMTP configuration saved & NC Escalation Alerts are ACTIVE.'
+          : 'GoDaddy SMTP configuration saved (Alerts are currently OFF).',
+      });
     } catch (err: any) {
       setEmailNotice({ type: 'err', text: err?.response?.data?.error || 'Failed to save email settings.' });
     } finally {
@@ -855,10 +870,14 @@ export default function SettingsPage() {
                   style={{
                     display: 'inline-flex',
                     alignItems: 'center',
-                    gap: 6,
+                    gap: 8,
                     fontSize: 12,
-                    fontWeight: 600,
-                    color: emailCfg.enabled ? 'var(--status-completed)' : 'var(--ash)',
+                    fontWeight: 700,
+                    padding: '6px 12px',
+                    borderRadius: 999,
+                    border: `1px solid ${emailCfg.enabled ? '#10B981' : '#F59E0B'}`,
+                    background: emailCfg.enabled ? '#ECFDF5' : '#FFFBEB',
+                    color: emailCfg.enabled ? '#065F46' : '#92400E',
                     cursor: 'pointer',
                   }}
                 >
@@ -867,7 +886,7 @@ export default function SettingsPage() {
                     checked={emailCfg.enabled}
                     onChange={(e) => setEmailCfg({ ...emailCfg, enabled: e.target.checked })}
                   />
-                  {emailCfg.enabled ? 'Alerts Active' : 'Alerts Off'}
+                  {emailCfg.enabled ? 'Alerts ACTIVE' : 'Alerts OFF (Click to Enable)'}
                 </label>
               </div>
 
