@@ -12,9 +12,15 @@ public interface VisionInspectionResultRepository extends JpaRepository<VisionIn
 
     List<VisionInspectionResult> findAllByOrderByCreatedAtDesc();
 
+    List<VisionInspectionResult> findTop250ByOrderByCreatedAtDesc();
+
     List<VisionInspectionResult> findByDataMatrixIgnoreCaseOrderByCreatedAtDesc(String dataMatrix);
 
     long countByDataMatrixIgnoreCase(String dataMatrix);
+
+    long countByOverallResultIgnoreCase(String overallResult);
+
+    long countByIsRepeatNcTrue();
 
     List<VisionInspectionResult> findByIsRepeatNcTrueOrderByCreatedAtDesc();
 }

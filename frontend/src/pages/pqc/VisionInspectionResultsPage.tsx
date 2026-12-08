@@ -118,21 +118,31 @@ export default function VisionInspectionResultsPage() {
     setPageTitle('Vision Results & NC Audit');
   }, [setPageTitle]);
 
-  const fetchAll = useCallback(async () => {
+  const fetchCore = useCallback(async () => {
     try {
-      const [sumRes, resList, repList, ncList, usersList, sessList, archRes] = await Promise.all([
+      const [sumRes, resList, ncList] = await Promise.all([
         getVisionSummary(),
         getVisionResults({ search: search || undefined }),
-        getVisionResults({ repeatNcOnly: true, search: search || undefined }),
         getVisionNcs({ status: ncFilter, search: search || undefined }),
+      ]);
+      setSummary(sumRes);
+      setResults(resList);
+      setRepeatResults(resList.filter((r) => Boolean(r.isRepeatNc)));
+      setNcs(ncList);
+    } catch (err) {
+      console.error('Failed to fetch vision audit data', err);
+    } finally {
+      setLoading(false);
+    }
+  }, [search, ncFilter]);
+
+  const fetchSecondary = useCallback(async () => {
+    try {
+      const [usersList, sessList, archRes] = await Promise.all([
         getNfcUsers(),
         getNfcShiftSessions(),
         getVisionArchives(),
       ]);
-      setSummary(sumRes);
-      setResults(resList);
-      setRepeatResults(repList);
-      setNcs(ncList);
       setNfcUsers(usersList);
       setShiftSessions(sessList);
       setArchives(archRes);
@@ -146,17 +156,30 @@ export default function VisionInspectionResultsPage() {
         return next;
       });
     } catch (err) {
-      console.error('Failed to fetch vision audit data', err);
-    } finally {
-      setLoading(false);
+      console.error('Failed to fetch secondary vision data', err);
     }
-  }, [search, ncFilter]);
+  }, []);
+
+  const fetchAll = useCallback(async () => {
+    await Promise.all([fetchCore(), fetchSecondary()]);
+  }, [fetchCore, fetchSecondary]);
 
   useEffect(() => {
-    fetchAll();
-    const t = setInterval(fetchAll, 8000);
-    return () => clearInterval(t);
-  }, [fetchAll]);
+    fetchCore();
+    const t = setInterval(fetchCore, 15000); // Lightweight fallback; instant updates arrive via WebSocket
+    const onLive = () => {
+      fetchCore();
+    };
+    window.addEventListener('aqs-vision-live-update', onLive);
+    return () => {
+      clearInterval(t);
+      window.removeEventListener('aqs-vision-live-update', onLive);
+    };
+  }, [fetchCore]);
+
+  useEffect(() => {
+    fetchSecondary();
+  }, [fetchSecondary, tab]);
 
   const handleClearNcSubmit = async (e: React.FormEvent) => {
     e.preventDefault();

@@ -264,20 +264,33 @@ public class VisionEmailService {
     }
 
     private String row(String label, String val) {
-        return "<tr><td style='padding:8px 10px;border-bottom:1px solid #E8E2D9;color:#8C857D;width:36%;'>" + label +
-                "</td><td style='padding:8px 10px;border-bottom:1px solid #E8E2D9;color:#1C1A18;font-weight:600;'>" +
-                (val != null ? val : "-") + "</td></tr>";
+        String safeVal = (val != null && !val.isBlank()) ? val : "-";
+        return "<tr><td style='padding:10px 0;border-bottom:1px solid #E8E2D9;'>" +
+                "<div style='font-size:11px;line-height:1.3;text-transform:uppercase;letter-spacing:0.06em;color:#8C857D;margin-bottom:3px;'>" + label + "</div>" +
+                "<div style='font-size:14px;line-height:1.4;color:#1C1A18;font-weight:600;word-break:break-word;overflow-wrap:anywhere;'>" + safeVal + "</div>" +
+                "</td></tr>";
     }
 
     private String buildEmailShell(String eyebrow, String accent, String title, String innerHtml) {
-        return "<div style='font-family:Inter,Segoe UI,sans-serif;background:#FAF8F5;padding:24px;'>" +
-                "<div style='max-width:580px;margin:0 auto;background:#FFFFFF;border:1px solid #E8E2D9;border-radius:12px;overflow:hidden;'>" +
-                "<div style='background:" + accent + ";padding:16px 22px;color:#FFFFFF;'>" +
-                "<div style='font-size:11px;letter-spacing:0.1em;opacity:0.88;'>" + eyebrow + "</div>" +
-                "<div style='font-size:18px;font-weight:700;margin-top:4px;'>" + title + "</div>" +
-                "</div><div style='padding:20px 22px;'>" + innerHtml + "</div>" +
-                "<div style='padding:12px 22px;background:#F5F2ED;border-top:1px solid #E8E2D9;font-size:11px;color:#8C857D;'>" +
-                "AQS-Vision System · Automated Quality Escalation" +
-                "</div></div></div>";
+        return "<!DOCTYPE html><html><head>" +
+                "<meta charset='UTF-8'>" +
+                "<meta name='viewport' content='width=device-width,initial-scale=1.0'>" +
+                "</head><body style='margin:0;padding:0;background:#FAF8F5;-webkit-text-size-adjust:100%;'>" +
+                "<table role='presentation' width='100%' cellpadding='0' cellspacing='0' style='background:#FAF8F5;width:100%;'>" +
+                "<tr><td align='center' style='padding:12px 10px;'>" +
+                "<table role='presentation' width='100%' cellpadding='0' cellspacing='0' style='max-width:560px;width:100%;background:#FFFFFF;border:1px solid #E8E2D9;border-radius:12px;overflow:hidden;font-family:-apple-system,BlinkMacSystemFont,Segoe UI,Roboto,Helvetica,Arial,sans-serif;'>" +
+                "<tr><td style='background:" + accent + ";padding:16px 18px;color:#FFFFFF;'>" +
+                "<div style='font-size:10px;line-height:1.3;letter-spacing:0.09em;text-transform:uppercase;opacity:0.9;'>" + eyebrow + "</div>" +
+                "<div style='font-size:17px;line-height:1.35;font-weight:700;margin-top:5px;word-break:break-word;overflow-wrap:anywhere;'>" + title + "</div>" +
+                "</td></tr>" +
+                "<tr><td style='padding:16px 18px;font-size:14px;line-height:1.5;color:#4A4540;word-break:break-word;overflow-wrap:anywhere;'>" +
+                innerHtml +
+                "</td></tr>" +
+                "<tr><td style='padding:12px 18px;background:#F5F2ED;border-top:1px solid #E8E2D9;font-size:11px;line-height:1.4;color:#8C857D;'>" +
+                "AQS-Vision System &middot; Automated Quality Escalation" +
+                "</td></tr>" +
+                "</table>" +
+                "</td></tr></table>" +
+                "</body></html>";
     }
 }

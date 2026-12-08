@@ -406,6 +406,8 @@ public class VisionService {
         } else if (isRepeatNc) {
             notifyRepeatNcReturn(savedResult, priorNcCode);
             emailService.sendRepeatNcReturnAsync(savedResult, priorNcCode);
+        } else {
+            notifyInspectionRecorded(savedResult);
         }
 
         Map<String, Object> response = new LinkedHashMap<>();
@@ -571,9 +573,14 @@ public class VisionService {
     // Queries & KPI Reports
     // -------------------------------------------------------------------------
     public List<VisionInspectionResult> listResults(Boolean repeatNcOnly, String search) {
-        List<VisionInspectionResult> list = Boolean.TRUE.equals(repeatNcOnly)
-                ? resultRepository.findByIsRepeatNcTrueOrderByCreatedAtDesc()
-                : resultRepository.findAllByOrderByCreatedAtDesc();
+        List<VisionInspectionResult> list;
+        if (Boolean.TRUE.equals(repeatNcOnly)) {
+            list = resultRepository.findByIsRepeatNcTrueOrderByCreatedAtDesc();
+        } else if (search != null && !search.isBlank()) {
+            list = resultRepository.findAllByOrderByCreatedAtDesc();
+        } else {
+            list = resultRepository.findTop250ByOrderByCreatedAtDesc();
+        }
 
         if (search != null && !search.isBlank()) {
             String q = search.trim().toLowerCase();
@@ -611,11 +618,10 @@ public class VisionService {
     }
 
     public Map<String, Object> getSummary(String stationName) {
-        List<VisionInspectionResult> allResults = resultRepository.findAllByOrderByCreatedAtDesc();
-        long total = allResults.size();
-        long passed = allResults.stream().filter(r -> "PASS".equalsIgnoreCase(r.getOverallResult())).count();
-        long failed = total - passed;
-        long repeatNcScans = allResults.stream().filter(r -> Boolean.TRUE.equals(r.getIsRepeatNc())).count();
+        long total = resultRepository.count();
+        long passed = resultRepository.countByOverallResultIgnoreCase("PASS");
+        long failed = Math.max(0, total - passed);
+        long repeatNcScans = resultRepository.countByIsRepeatNcTrue();
         long lockedNcs = escalationRepository.countByStatus("LOCKED");
         long totalNcs = escalationRepository.count();
         long repeatNcParts = escalationRepository.countByRepeatScanCountGreaterThan(0);
@@ -650,10 +656,15 @@ public class VisionService {
             payload.put("escalationId", esc.getId());
             payload.put("dataMatrix", esc.getDataMatrix());
             payload.put("missingOperation", esc.getMissingOperationName());
+            payload.put("operatorName", esc.getOperatorName());
+            payload.put("shiftName", esc.getShiftName());
+            payload.put("stationName", esc.getStationName());
+            payload.put("aiClass", esc.getAiClass());
+            payload.put("aiConfidence", esc.getAiConfidence());
 
             UUID factoryId = resolveFactoryId();
+            eventPublisher.publishVisionNcAlert(factoryId, payload);
             if (factoryId != null) {
-                eventPublisher.publishVisionNcAlert(factoryId, payload);
                 List<User> authorities = new ArrayList<>();
                 authorities.addAll(userRepository.findByFactoryIdAndRoleAndIsActiveTrue(factoryId, UserRole.ADMIN));
                 authorities.addAll(userRepository.findByFactoryIdAndRoleAndIsActiveTrue(factoryId, UserRole.SUPERVISOR));
@@ -663,6 +674,21 @@ public class VisionService {
             }
         } catch (Exception ignored) {
             // Never fail transaction if WebSocket broadcast has no listeners
+        }
+    }
+
+    private void notifyInspectionRecorded(VisionInspectionResult res) {
+        try {
+            Map<String, Object> payload = new LinkedHashMap<>();
+            payload.put("eventType", "VISION_INSPECTION_RECORDED");
+            payload.put("type", "success");
+            payload.put("silent", true);
+            payload.put("dataMatrix", res.getDataMatrix());
+            payload.put("overallResult", res.getOverallResult());
+            payload.put("operatorName", res.getOperatorName());
+            payload.put("shiftName", res.getShiftName());
+            eventPublisher.publishVisionNcAlert(resolveFactoryId(), payload);
+        } catch (Exception ignored) {
         }
     }
 

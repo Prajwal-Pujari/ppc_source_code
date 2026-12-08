@@ -12,42 +12,73 @@ export function useWebSocket() {
   const addNotification = useNotificationStore((s) => s.addNotification);
 
   useEffect(() => {
-    if (!user?.factoryId) return;
-
     const wsUrl = import.meta.env.VITE_WS_URL || `${window.location.origin}/ws`;
+    let lastEventKey = '';
+    let lastEventTs = 0;
+
+    const handleVisionEvent = (data: any) => {
+      const key = `${data?.eventType || ''}|${data?.ncCode || ''}|${data?.dataMatrix || ''}`;
+      const now = Date.now();
+      if (key === lastEventKey && now - lastEventTs < 800) {
+        return; // Deduplicate factory + global vision topic delivery
+      }
+      lastEventKey = key;
+      lastEventTs = now;
+
+      // Instant real-time DOM event for Vision Results, Vision Intelligence, Quad Monitor & Live NC Banner
+      window.dispatchEvent(new CustomEvent('aqs-vision-live-update', { detail: data }));
+
+      if (!data?.silent) {
+        addNotification(data.title || 'Vision NC Alert', data.message || `Event: ${data.eventType}`, data.type || 'error');
+      }
+      queryClient.invalidateQueries();
+    };
 
     const client = new Client({
       webSocketFactory: () => new SockJS(wsUrl),
-      reconnectDelay: 5000,
+      reconnectDelay: 2500,
       heartbeatIncoming: 4000,
       heartbeatOutgoing: 4000,
       onConnect: () => {
         setConnected(true);
-        // Subscribe to factory-wide topics
-        client.subscribe(`/topic/factory/${user.factoryId}/po-updates`, (msg) => {
-          const data = JSON.parse(msg.body);
-          addNotification('WO Update', data.message || `Event: ${data.eventType}`, data.type || 'info');
-          queryClient.invalidateQueries();
+        // Factory-agnostic instant Vision topic (works on all LAN PCs, tablets, phones & kiosks)
+        client.subscribe('/topic/vision-live', (msg) => {
+          try {
+            handleVisionEvent(JSON.parse(msg.body));
+          } catch {
+            // ignore malformed payload
+          }
         });
 
-        client.subscribe(`/topic/factory/${user.factoryId}/gauge-updates`, (msg) => {
-          const data = JSON.parse(msg.body);
-          addNotification('Gauge Update', data.message || `Event: ${data.eventType}`, data.type || 'info');
-          queryClient.invalidateQueries();
-        });
+        if (user?.factoryId) {
+          client.subscribe(`/topic/factory/${user.factoryId}/po-updates`, (msg) => {
+            const data = JSON.parse(msg.body);
+            addNotification('WO Update', data.message || `Event: ${data.eventType}`, data.type || 'info');
+            queryClient.invalidateQueries();
+          });
 
-        client.subscribe(`/topic/factory/${user.factoryId}/vision-nc-alerts`, (msg) => {
-          const data = JSON.parse(msg.body);
-          addNotification(data.title || 'Vision NC Alert', data.message || `Event: ${data.eventType}`, data.type || 'error');
-          queryClient.invalidateQueries();
-        });
+          client.subscribe(`/topic/factory/${user.factoryId}/gauge-updates`, (msg) => {
+            const data = JSON.parse(msg.body);
+            addNotification('Gauge Update', data.message || `Event: ${data.eventType}`, data.type || 'info');
+            queryClient.invalidateQueries();
+          });
 
-        // Subscribe to personal notifications
-        client.subscribe(`/queue/user/${user.id}/notifications`, (msg) => {
-          const data = JSON.parse(msg.body);
-          addNotification(data.title || 'New Assignment', data.message || 'You have a new notification', data.type || 'info');
-          queryClient.invalidateQueries();
-        });
+          client.subscribe(`/topic/factory/${user.factoryId}/vision-nc-alerts`, (msg) => {
+            try {
+              handleVisionEvent(JSON.parse(msg.body));
+            } catch {
+              // ignore
+            }
+          });
+        }
+
+        if (user?.id) {
+          client.subscribe(`/queue/user/${user.id}/notifications`, (msg) => {
+            const data = JSON.parse(msg.body);
+            addNotification(data.title || 'New Assignment', data.message || 'You have a new notification', data.type || 'info');
+            queryClient.invalidateQueries();
+          });
+        }
       },
       onDisconnect: () => setConnected(false),
       onStompError: (frame) => {

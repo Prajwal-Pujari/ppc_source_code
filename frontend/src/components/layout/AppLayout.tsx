@@ -72,7 +72,36 @@ export default function AppLayout() {
   const clearAll = useNotificationStore((s) => s.clearAll);
 
   const [isNotifOpen, setNotifOpen] = useState(false);
+  const [liveNcBanner, setLiveNcBanner] = useState<{
+    ncCode?: string;
+    dataMatrix?: string;
+    missingOperation?: string;
+    operatorName?: string;
+    shiftName?: string;
+    title?: string;
+  } | null>(null);
   const notifRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    const onVisionLive = (e: Event) => {
+      const data = (e as CustomEvent).detail;
+      if (!data) return;
+      if (data.eventType === 'VISION_NC_ESCALATION') {
+        setLiveNcBanner({
+          ncCode: data.ncCode,
+          dataMatrix: data.dataMatrix,
+          missingOperation: data.missingOperation,
+          operatorName: data.operatorName,
+          shiftName: data.shiftName,
+          title: data.title,
+        });
+      } else if (data.eventType === 'VISION_NC_CLEARED') {
+        setLiveNcBanner(null);
+      }
+    };
+    window.addEventListener('aqs-vision-live-update', onVisionLive);
+    return () => window.removeEventListener('aqs-vision-live-update', onVisionLive);
+  }, []);
   const location = useLocation();
   const { connected } = useWebSocket();
 
@@ -353,6 +382,62 @@ export default function AppLayout() {
         <main style={{
           flex: 1, overflow: 'auto', padding: 24,
         }}>
+          {liveNcBanner && (
+            <div
+              style={{
+                marginBottom: 16,
+                padding: '12px 16px',
+                borderRadius: 10,
+                background: '#8B3A3A',
+                color: '#FFFFFF',
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                flexWrap: 'wrap',
+                gap: 12,
+                boxShadow: '0 6px 20px rgba(139, 58, 58, 0.28)',
+              }}
+            >
+              <div style={{ display: 'flex', alignItems: 'center', gap: 12, minWidth: 0, flex: 1 }}>
+                <AlertTriangle size={20} style={{ flexShrink: 0 }} />
+                <div style={{ minWidth: 0 }}>
+                  <div style={{ fontSize: 13, fontWeight: 700, wordBreak: 'break-word' }}>
+                    LIVE LINE-STOP NC: {liveNcBanner.ncCode || 'NC LOCK'} — {liveNcBanner.missingOperation || 'Missing Operation'}
+                  </div>
+                  <div className="font-mono" style={{ fontSize: 11, opacity: 0.92, marginTop: 2, wordBreak: 'break-word' }}>
+                    Part: {liveNcBanner.dataMatrix || '—'} · Operator: {liveNcBanner.operatorName || 'Unassigned'}
+                    {liveNcBanner.shiftName ? ` · ${liveNcBanner.shiftName}` : ''}
+                  </div>
+                </div>
+              </div>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                <Link
+                  to="/pqc/vision-results"
+                  onClick={() => setLiveNcBanner(null)}
+                  style={{
+                    background: '#FFFFFF',
+                    color: '#8B3A3A',
+                    padding: '6px 12px',
+                    borderRadius: 6,
+                    fontSize: 12,
+                    fontWeight: 700,
+                    textDecoration: 'none',
+                    whiteSpace: 'nowrap',
+                  }}
+                >
+                  Open NC Details
+                </Link>
+                <button
+                  type="button"
+                  onClick={() => setLiveNcBanner(null)}
+                  style={{ background: 'none', border: 'none', color: '#FFFFFF', cursor: 'pointer', padding: 4 }}
+                  title="Dismiss"
+                >
+                  <X size={16} />
+                </button>
+              </div>
+            </div>
+          )}
           <Outlet />
         </main>
       </div>

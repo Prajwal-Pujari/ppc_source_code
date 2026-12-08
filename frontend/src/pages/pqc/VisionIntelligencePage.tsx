@@ -62,8 +62,15 @@ export default function VisionIntelligencePage() {
 
   useEffect(() => {
     loadData();
-    const t = setInterval(loadData, 15000);
-    return () => clearInterval(t);
+    const t = setInterval(loadData, 20000); // Fallback; instant updates arrive via WebSocket
+    const onLive = () => {
+      loadData();
+    };
+    window.addEventListener('aqs-vision-live-update', onLive);
+    return () => {
+      clearInterval(t);
+      window.removeEventListener('aqs-vision-live-update', onLive);
+    };
   }, []);
 
   // Defect Pareto by Missing Operation

@@ -37,8 +37,11 @@ public class MesEventPublisher {
     }
 
     public void publishVisionNcAlert(UUID factoryId, Object payload) {
-        String topic = "/topic/factory/" + factoryId + "/vision-nc-alerts";
-        log.debug("Publishing vision NC alert to {}", topic);
-        messagingTemplate.convertAndSend(topic, payload);
+        if (factoryId != null) {
+            String topic = "/topic/factory/" + factoryId + "/vision-nc-alerts";
+            log.debug("Publishing vision event to {}", topic);
+            messagingTemplate.convertAndSend(topic, payload);
+        }
+        messagingTemplate.convertAndSend("/topic/vision-live", payload);
     }
 }
