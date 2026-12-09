@@ -7,7 +7,7 @@ import { useWebSocket } from '@/websocket/useWebSocket';
 import {
   AlertTriangle,
   BarChart3, FileText, Settings, Bell, Menu, LogOut,
-  ChevronRight, Users, Shield, CheckCircle, CheckCheck, X, ScanBarcode, Target, Cpu, LayoutGrid
+  ChevronRight, Users, Shield, CheckCircle, CheckCheck, X, ScanBarcode, Target, Cpu, LayoutGrid, Nfc, HardDrive
 } from 'lucide-react';
 
 const navSections = [
@@ -17,7 +17,7 @@ const navSections = [
       { label: 'Auto-Vision Inspect', path: '/pqc/auto-vision-inspection', icon: ScanBarcode, roles: ['ADMIN', 'QUALITY_INSPECTOR', 'SUPERVISOR', 'WORKER'] },
       { label: '24/7 Quad Monitor', path: '/pqc/vision-floor', icon: LayoutGrid, roles: ['ADMIN', 'QUALITY_INSPECTOR', 'SUPERVISOR', 'VIEWER', 'WORKER'] },
       { label: 'AI Model Studio', path: '/pqc/vision-studio', icon: Cpu, roles: ['ADMIN', 'QUALITY_INSPECTOR'] },
-      { label: 'Vision Results & NC', path: '/pqc/vision-results', icon: Target, roles: ['ADMIN', 'QUALITY_INSPECTOR', 'SUPERVISOR'] },
+      { label: 'Vision Results', path: '/pqc/vision-results', icon: Target, roles: ['ADMIN', 'QUALITY_INSPECTOR', 'SUPERVISOR'] },
       { label: 'NC Records', path: '/nc-records', icon: AlertTriangle, roles: ['ADMIN', 'SUPERVISOR', 'QUALITY_INSPECTOR'] },
     ],
   },
@@ -30,6 +30,8 @@ const navSections = [
   {
     title: 'System',
     items: [
+      { label: 'RFID / NFC & Shifts', path: '/pqc/vision-shifts', icon: Nfc, roles: ['ADMIN', 'SUPERVISOR'] },
+      { label: 'Archive & Backups', path: '/pqc/vision-archive', icon: HardDrive, roles: ['ADMIN', 'SUPERVISOR'] },
       { label: 'Users', path: '/settings/users', icon: Users, roles: ['ADMIN'] },
       { label: 'Settings', path: '/settings', icon: Settings, roles: ['ADMIN'] },
     ],
