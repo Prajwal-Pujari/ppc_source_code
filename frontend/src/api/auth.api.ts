@@ -7,6 +7,11 @@ export const loginApi = async (username: string, password: string) => {
   return res.data;
 };
 
+export const badgeLoginApi = async (nfcUid: string, stationName = 'STATION-1') => {
+  const res = await api.post<ApiResponse<AuthResponse>>('/auth/badge-login', { nfcUid, stationName });
+  return res.data;
+};
+
 export const refreshTokenApi = async (refreshToken: string) => {
   const res = await api.post<ApiResponse<AuthResponse>>('/auth/refresh', { refreshToken });
   return res.data;

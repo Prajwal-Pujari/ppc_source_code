@@ -12,6 +12,7 @@ import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
+import java.util.Map;
 
 @RestController
 @RequestMapping("/api/v1/auth")
@@ -27,6 +28,14 @@ public class AuthController {
     public ResponseEntity<ApiResponse<AuthResponse>> login(@Valid @RequestBody LoginRequest request) {
         AuthResponse response = authService.login(request);
         return ResponseEntity.ok(ApiResponse.success(response, "Login successful"));
+    }
+
+    @PostMapping("/badge-login")
+    public ResponseEntity<ApiResponse<AuthResponse>> badgeLogin(@RequestBody Map<String, String> body) {
+        String nfcUid = body != null ? body.get("nfcUid") : null;
+        String stationName = body != null ? body.get("stationName") : "STATION-1";
+        AuthResponse response = authService.badgeLogin(nfcUid, stationName);
+        return ResponseEntity.ok(ApiResponse.success(response, "RFID / NFC shift login successful"));
     }
 
     @PostMapping("/refresh")

@@ -25,13 +25,67 @@ public class AuthService {
     private final AuthenticationManager authenticationManager;
     private final JwtTokenProvider tokenProvider;
     private final UserRepository userRepository;
+    private final VisionService visionService;
 
     public AuthService(AuthenticationManager authenticationManager,
                        JwtTokenProvider tokenProvider,
-                       UserRepository userRepository) {
+                       UserRepository userRepository,
+                       VisionService visionService) {
         this.authenticationManager = authenticationManager;
         this.tokenProvider = tokenProvider;
         this.userRepository = userRepository;
+        this.visionService = visionService;
+    }
+
+    @Transactional
+    public AuthResponse badgeLogin(String badgeInput, String stationName) {
+        String key = badgeInput == null ? "" : badgeInput.trim();
+        if (key.isEmpty()) {
+            throw new IllegalArgumentException("Please tap your RFID / NFC card.");
+        }
+        User user = userRepository.findByNfcUidIgnoreCase(key)
+                .or(() -> userRepository.findByEmployeeCodeIgnoreCase(key))
+                .orElseThrow(() -> new IllegalArgumentException(
+                        "Unrecognized RFID / NFC card '" + key + "'. Register this card in Users first."
+                ));
+        if (Boolean.FALSE.equals(user.getIsActive())) {
+            throw new IllegalStateException("User account '" + user.getFullName() + "' is inactive.");
+        }
+
+        // Start their shift session with ±30-minute early/overtime shift grace
+        visionService.startFreshShiftSession(user, stationName);
+
+        java.util.UUID factoryId = user.getFactory() != null ? user.getFactory().getId() : null;
+
+        String accessToken = tokenProvider.generateAccessToken(
+                user.getId(),
+                factoryId,
+                user.getUsername(),
+                user.getRole().name(),
+                user.getFullName(),
+                user.getEmployeeCode(),
+                Boolean.TRUE.equals(user.getIsCalibrationWorker())
+        );
+        String refreshToken = tokenProvider.generateRefreshToken(user.getId());
+
+        user.setLastLoginAt(OffsetDateTime.now());
+        userRepository.save(user);
+
+        return AuthResponse.builder()
+                .accessToken(accessToken)
+                .refreshToken(refreshToken)
+                .tokenType("Bearer")
+                .user(AuthResponse.UserInfo.builder()
+                        .id(user.getId())
+                        .username(user.getUsername())
+                        .fullName(user.getFullName())
+                        .role(user.getRole().name())
+                        .employeeCode(user.getEmployeeCode())
+                        .factoryId(factoryId)
+                        .isCalibrationWorker(Boolean.TRUE.equals(user.getIsCalibrationWorker()))
+                        .signatureUrl(user.getSignatureUrl())
+                        .build())
+                .build();
     }
 
     @Transactional

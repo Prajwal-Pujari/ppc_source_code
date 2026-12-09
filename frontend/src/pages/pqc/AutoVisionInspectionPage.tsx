@@ -10,10 +10,7 @@ import {
   Nfc,
   ShieldAlert,
   RotateCcw,
-  Sliders,
   ArrowRight,
-  Cpu,
-  History,
   UserCheck,
   LogOut,
   Check,
@@ -879,86 +876,37 @@ export default function AutoVisionInspectionPage() {
           </div>
         </div>
 
-        {/* Right Controls: NFC Shift Operator + Studio Links */}
-        <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
-          {shiftSession ? (
-            <div
-              style={{
-                display: 'inline-flex',
-                alignItems: 'center',
-                gap: 10,
-                padding: '6px 12px',
-                borderRadius: 10,
-                background: 'var(--bone-white)',
-                border: '1px solid var(--stone)',
-              }}
-            >
-              <UserCheck size={15} color="var(--status-completed)" />
-              <div style={{ lineHeight: 1.25 }}>
-                <div style={{ fontSize: 12, fontWeight: 600, color: 'var(--charcoal)' }}>
-                  {shiftSession.operatorName}
-                </div>
-                <div className="font-mono" style={{ fontSize: 10, color: 'var(--ash)' }}>
-                  {shiftSession.shiftName} · NFC {shiftSession.nfcUid}
-                </div>
+        {/* Right Controls: Active Operator Chip Only (Minimalist) */}
+        {shiftSession && (
+          <div
+            style={{
+              display: 'inline-flex',
+              alignItems: 'center',
+              gap: 10,
+              padding: '6px 12px',
+              borderRadius: 10,
+              background: 'var(--bone-white)',
+              border: '1px solid var(--stone)',
+            }}
+          >
+            <UserCheck size={15} color="var(--status-completed)" />
+            <div style={{ lineHeight: 1.25 }}>
+              <div style={{ fontSize: 12, fontWeight: 600, color: 'var(--charcoal)' }}>
+                {shiftSession.operatorName}
               </div>
-              <button
-                onClick={() => setShowNfcModal(true)}
-                style={{
-                  background: 'none',
-                  border: 'none',
-                  color: 'var(--copper-bronze)',
-                  fontSize: 11,
-                  fontWeight: 600,
-                  cursor: 'pointer',
-                  padding: '2px 6px',
-                }}
-              >
-                Switch
-              </button>
-              <button
-                onClick={handleSignOutShift}
-                title="End Shift Session"
-                style={{ background: 'none', border: 'none', color: 'var(--ash)', cursor: 'pointer', padding: 2 }}
-              >
-                <LogOut size={13} />
-              </button>
+              <div className="font-mono" style={{ fontSize: 10, color: 'var(--ash)' }}>
+                {shiftSession.shiftName}
+              </div>
             </div>
-          ) : (
             <button
-              className="btn btn-secondary"
-              onClick={() => setShowNfcModal(true)}
-              style={{ minHeight: 38, padding: '0 14px', gap: 8, fontSize: 13 }}
+              onClick={handleSignOutShift}
+              title="End Shift Session"
+              style={{ background: 'none', border: 'none', color: 'var(--ash)', cursor: 'pointer', padding: 2 }}
             >
-              <Nfc size={15} color="var(--copper-bronze)" />
-              Tap Worker NFC Badge
+              <LogOut size={13} />
             </button>
-          )}
-
-          <button
-            className="btn btn-secondary"
-            onClick={() => setShowCameraSettings((v) => !v)}
-            style={{ minHeight: 38, padding: '0 12px', gap: 6, fontSize: 12 }}
-          >
-            <Sliders size={14} /> Optics
-          </button>
-
-          <Link
-            to="/pqc/vision-studio"
-            className="btn btn-secondary"
-            style={{ minHeight: 38, padding: '0 12px', gap: 6, fontSize: 12, textDecoration: 'none' }}
-          >
-            <Cpu size={14} color="var(--copper-bronze)" /> Model Studio
-          </Link>
-
-          <Link
-            to="/pqc/vision-results"
-            className="btn btn-secondary"
-            style={{ minHeight: 38, padding: '0 12px', gap: 6, fontSize: 12, textDecoration: 'none' }}
-          >
-            <History size={14} /> NC & Reports
-          </Link>
-        </div>
+          </div>
+        )}
       </div>
 
       {/* Collapsible Camera & Optical Engine Calibration Drawer */}

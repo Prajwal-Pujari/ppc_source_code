@@ -1,6 +1,6 @@
 import React, { useEffect, useState, useRef, useCallback } from 'react';
-import { Link } from 'react-router-dom';
-import { Maximize2, Minimize2, ArrowLeft, Lock, Unlock, Check, X } from 'lucide-react';
+import { Link, useNavigate } from 'react-router-dom';
+import { Maximize2, Minimize2, ArrowLeft, Lock, Unlock, Check, X, LogOut, Nfc } from 'lucide-react';
 import {
   SABRE_CHECKPOINTS,
   getCameraEngineUrl,
@@ -9,6 +9,8 @@ import {
   getPartHistory,
   submitVisionResult,
   clearVisionNc,
+  signOutNfcSession,
+  tapInWorkerNfc,
 } from '@/api/vision.api';
 import type {
   OpticalLiveState,
@@ -42,8 +44,14 @@ type VerdictScreen =
   | { type: 'DENIED'; serial: string; detail: string };
 
 export default function ShopFloorVisionMonitorPage() {
+  const navigate = useNavigate();
   const currentUser = useAuthStore((s) => s.user);
+  const clearAuth = useAuthStore((s) => s.clearAuth);
   const [engineUrl] = useState(getCameraEngineUrl());
+  const [showTapOutModal, setShowTapOutModal] = useState(false);
+  const [tapOutBadge, setTapOutBadge] = useState('');
+  const [tapOutBusy, setTapOutBusy] = useState(false);
+  const [tapOutErr, setTapOutErr] = useState<string | null>(null);
   const [engineOnline, setEngineOnline] = useState(false);
   const [slots, setSlots] = useState<Record<string, OpticalLiveState>>({});
   const [summary, setSummary] = useState<VisionSummaryResponse | null>(null);
@@ -350,6 +358,33 @@ export default function ShopFloorVisionMonitorPage() {
     }
   };
 
+  const handleEndShiftLogout = async (e?: React.FormEvent) => {
+    if (e) e.preventDefault();
+    setTapOutBusy(true);
+    setTapOutErr(null);
+    try {
+      if (tapOutBadge.trim()) {
+        // Tap same badge to sign out (or switch to next shift's operator!)
+        const res = await tapInWorkerNfc({ nfcUid: tapOutBadge.trim(), stationName: STATION_NAME });
+        if (res?.isActive) {
+          // A different operator tapped in for the next shift!
+          setShowTapOutModal(false);
+          setTapOutBadge('');
+          await refreshMes();
+          return;
+        }
+      } else {
+        await signOutNfcSession(STATION_NAME);
+      }
+      clearAuth();
+      navigate('/login');
+    } catch (err: any) {
+      setTapOutErr(err?.response?.data?.error || 'Could not sign out shift.');
+    } finally {
+      setTapOutBusy(false);
+    }
+  };
+
   const handleUnlock = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!activeLock) return;
@@ -429,13 +464,38 @@ export default function ShopFloorVisionMonitorPage() {
           </span>
         </div>
 
-        <div className="font-mono" style={{ display: 'flex', alignItems: 'center', gap: 18, fontSize: 12 }}>
-          <span style={{ color: '#A39C92' }}>
-            {summary?.activeSession?.operatorName || 'NO NFC'}
+        <div className="font-mono" style={{ display: 'flex', alignItems: 'center', gap: 14, fontSize: 12, flexWrap: 'wrap' }}>
+          <span style={{ color: '#D4B06A' }}>
+            {summary?.activeSession?.operatorName || currentUser?.fullName || 'NO BADGE'}
+            {summary?.activeSession?.shiftName ? ` · ${summary.activeSession.shiftName}` : ''}
           </span>
           <span style={{ color: '#52C488' }}>PASS {summary?.passedCount ?? 0}</span>
           <span style={{ color: '#EF6461' }}>NC {summary?.failedCount ?? 0}</span>
           <span style={{ color: '#D4B06A' }}>{summary ? `${summary.firstPassYieldPct.toFixed(1)}%` : '--'}</span>
+          <button
+            type="button"
+            onClick={() => {
+              setTapOutBadge('');
+              setTapOutErr(null);
+              setShowTapOutModal(true);
+            }}
+            style={{
+              background: 'rgba(239, 100, 97, 0.14)',
+              border: '1px solid rgba(239, 100, 97, 0.35)',
+              color: '#FCA5A5',
+              borderRadius: 6,
+              padding: '4px 10px',
+              fontSize: 11,
+              fontWeight: 600,
+              cursor: 'pointer',
+              display: 'inline-flex',
+              alignItems: 'center',
+              gap: 5,
+            }}
+            title="Tap RFID/NFC Card to End Shift or Switch Operator"
+          >
+            <LogOut size={12} /> End Shift
+          </button>
           <button
             onClick={toggleFullscreen}
             style={{
@@ -705,6 +765,103 @@ export default function ShopFloorVisionMonitorPage() {
             </button>
           </form>
           {clearErr && <div className="font-mono" style={{ fontSize: 12, color: '#FFD6D6' }}>{clearErr}</div>}
+        </div>
+      )}
+
+      {/* End Shift / RFID Tap-Out or Next-Shift Handover Modal */}
+      {showTapOutModal && (
+        <div
+          style={{
+            position: 'fixed',
+            inset: 0,
+            background: 'rgba(10, 9, 8, 0.82)',
+            backdropFilter: 'blur(6px)',
+            zIndex: 80,
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+            padding: 20,
+          }}
+          onClick={() => setShowTapOutModal(false)}
+        >
+          <div
+            style={{
+              width: '100%',
+              maxWidth: 420,
+              background: '#1C1A18',
+              border: '1px solid rgba(255,255,255,0.12)',
+              borderRadius: 14,
+              padding: 24,
+              color: '#F5F2ED',
+            }}
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 14 }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                <Nfc size={18} color="#D4B06A" />
+                <span style={{ fontSize: 15, fontWeight: 700 }}>End Shift / RFID Tap-Out</span>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowTapOutModal(false)}
+                style={{ background: 'none', border: 'none', color: '#A39C92', cursor: 'pointer' }}
+              >
+                <X size={16} />
+              </button>
+            </div>
+            <p style={{ fontSize: 12, color: '#A39C92', margin: '0 0 14px', lineHeight: 1.5 }}>
+              Tap your RFID / NFC card to sign out of <strong style={{ color: '#F5F2ED' }}>{summary?.activeSession?.shiftName || 'your shift'}</strong>,
+              or tap the incoming operator&apos;s card to hand over the station immediately.
+            </p>
+            <form onSubmit={handleEndShiftLogout} style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+              <input
+                type="text"
+                autoFocus
+                className="input input-mono"
+                placeholder="Tap RFID / NFC badge..."
+                value={tapOutBadge}
+                onChange={(e) => setTapOutBadge(e.target.value)}
+                style={{ minHeight: 40, background: '#11100F', color: '#F5F2ED', border: '1px solid rgba(255,255,255,0.16)' }}
+              />
+              {tapOutErr && <div style={{ fontSize: 12, color: '#FCA5A5' }}>{tapOutErr}</div>}
+              <div style={{ display: 'flex', gap: 8, justifyContent: 'flex-end' }}>
+                <button
+                  type="button"
+                  disabled={tapOutBusy}
+                  onClick={() => handleEndShiftLogout()}
+                  style={{
+                    background: '#8B3A3A',
+                    color: '#FFFFFF',
+                    border: 'none',
+                    borderRadius: 8,
+                    padding: '9px 14px',
+                    fontSize: 12,
+                    fontWeight: 600,
+                    cursor: 'pointer',
+                  }}
+                >
+                  {tapOutBusy ? 'Signing Out...' : 'Sign Out Now'}
+                </button>
+                <button
+                  type="submit"
+                  disabled={tapOutBusy || !tapOutBadge.trim()}
+                  style={{
+                    background: '#D4B06A',
+                    color: '#1C1A18',
+                    border: 'none',
+                    borderRadius: 8,
+                    padding: '9px 16px',
+                    fontSize: 12,
+                    fontWeight: 700,
+                    cursor: tapOutBusy || !tapOutBadge.trim() ? 'not-allowed' : 'pointer',
+                    opacity: tapOutBusy || !tapOutBadge.trim() ? 0.5 : 1,
+                  }}
+                >
+                  Confirm Badge
+                </button>
+              </div>
+            </form>
+          </div>
         </div>
       )}
     </div>

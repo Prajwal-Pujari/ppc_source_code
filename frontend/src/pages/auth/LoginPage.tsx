@@ -3,9 +3,9 @@ import { useNavigate } from 'react-router-dom';
 import { useForm } from 'react-hook-form';
 import { zodResolver } from '@hookform/resolvers/zod';
 import { z } from 'zod';
-import { loginApi } from '@/api/auth.api';
+import { loginApi, badgeLoginApi } from '@/api/auth.api';
 import { useAuthStore } from '@/store/authStore';
-import { Shield, Eye, EyeOff } from 'lucide-react';
+import { Shield, Eye, EyeOff, Nfc } from 'lucide-react';
 
 const loginSchema = z.object({
   username: z.string().min(1, 'Username is required'),
@@ -20,6 +20,43 @@ export default function LoginPage() {
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(false);
   const [showPassword, setShowPassword] = useState(false);
+  const [badgeUid, setBadgeUid] = useState('');
+  const [badgeLoading, setBadgeLoading] = useState(false);
+
+  const handleBadgeLogin = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const uid = badgeUid.trim();
+    if (!uid) return;
+    setBadgeLoading(true);
+    setError('');
+    try {
+      const res = await badgeLoginApi(uid, 'STATION-1');
+      if (res.success && res.data) {
+        const u = res.data.user;
+        setAuth(
+          {
+            id: u.id,
+            username: u.username,
+            fullName: u.fullName,
+            role: u.role,
+            employeeCode: u.employeeCode,
+            factoryId: u.factoryId,
+            isCalibrationWorker: u.calibrationWorker || u.isCalibrationWorker || false,
+          },
+          res.data.accessToken,
+          res.data.refreshToken
+        );
+        // Shop-floor operators & quality inspectors open directly into the 24/7 Quad Camera Display
+        const isShopFloor = u.role === 'WORKER' || u.role === 'QUALITY_INSPECTOR';
+        navigate(isShopFloor ? '/pqc/vision-floor' : '/pqc/vision-intelligence');
+      }
+    } catch (err: any) {
+      setError(err.response?.data?.message || err.response?.data?.error || 'Unrecognized RFID / NFC card. Register it in Users first.');
+      setBadgeUid('');
+    } finally {
+      setBadgeLoading(false);
+    }
+  };
 
   const { register, handleSubmit, formState: { errors } } = useForm<LoginForm>({
     resolver: zodResolver(loginSchema),
@@ -78,6 +115,63 @@ export default function LoginPage() {
           <p style={{ fontSize: 13, color: 'var(--ash)', marginTop: 4 }}>
             Industrial AI Optical Inspection
           </p>
+        </div>
+
+        {/* Quick 1-Tap RFID / NFC Shift Login */}
+        <form onSubmit={handleBadgeLogin} style={{ marginBottom: 20 }}>
+          <div
+            style={{
+              padding: 14,
+              borderRadius: 10,
+              background: 'var(--bone-white)',
+              border: '1px solid var(--silk)',
+            }}
+          >
+            <label
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                gap: 6,
+                fontSize: 11,
+                fontWeight: 700,
+                textTransform: 'uppercase',
+                letterSpacing: '0.06em',
+                color: 'var(--copper-bronze)',
+                marginBottom: 8,
+              }}
+            >
+              <Nfc size={14} /> Tap RFID / NFC Card to Start Shift
+            </label>
+            <div style={{ display: 'flex', gap: 8 }}>
+              <input
+                type="text"
+                autoFocus
+                className="input input-mono"
+                style={{ minHeight: 38, fontSize: 13, flex: 1, background: '#fff' }}
+                placeholder="Tap badge on USB reader..."
+                value={badgeUid}
+                onChange={(e) => setBadgeUid(e.target.value)}
+                disabled={badgeLoading}
+              />
+              <button
+                type="submit"
+                className="btn btn-primary"
+                disabled={badgeLoading || !badgeUid.trim()}
+                style={{ minHeight: 38, padding: '0 14px', fontSize: 12 }}
+              >
+                {badgeLoading ? '...' : 'Tap In'}
+              </button>
+            </div>
+            <div style={{ fontSize: 10, color: 'var(--ash)', marginTop: 6 }}>
+              Shop-floor employees open directly into the Quad Camera Display (with ±30 min shift grace).
+            </div>
+          </div>
+        </form>
+
+        <div style={{ display: 'flex', alignItems: 'center', gap: 10, marginBottom: 18 }}>
+          <div style={{ flex: 1, height: 1, background: 'var(--silk)' }} />
+          <span style={{ fontSize: 11, color: 'var(--ash)', fontWeight: 500 }}>OR SIGN IN WITH PASSWORD</span>
+          <div style={{ flex: 1, height: 1, background: 'var(--silk)' }} />
         </div>
 
         <form onSubmit={handleSubmit(onSubmit)}>

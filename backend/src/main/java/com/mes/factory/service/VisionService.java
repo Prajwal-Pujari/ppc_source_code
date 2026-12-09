@@ -95,6 +95,57 @@ public class VisionService {
         return clean;
     }
 
+    /**
+     * Shift detection with 30-minute early grace period for RFID/NFC tap-in:
+     * If a worker taps in up to 30 minutes BEFORE the next shift starts (e.g. 05:35 for 06:00 Shift A),
+     * assign them to that upcoming shift. Once tapped in, their shift stays locked until they tap out
+     * (so working 20-30 min overtime past shift end still credits their shift).
+     */
+    public String detectShiftForTapIn() {
+        LocalTime now = ZonedDateTime.now(IST).toLocalTime();
+        List<VisionShift> configured = visionShiftRepository.findByIsActiveTrueOrderByStartTimeAsc();
+        int nowMin = now.getHour() * 60 + now.getMinute();
+
+        // 1. Check if within 30 minutes BEFORE any shift's start time
+        for (VisionShift s : configured) {
+            try {
+                LocalTime start = LocalTime.parse(s.getStartTime().substring(0, 5));
+                int startMin = start.getHour() * 60 + start.getMinute();
+                int diff = (startMin - nowMin + 1440) % 1440;
+                if (diff > 0 && diff <= 30) {
+                    return s.getShiftName() + " (" + s.getStartTime() + " - " + s.getEndTime() + ")";
+                }
+            } catch (Exception ignored) {
+            }
+        }
+        return detectCurrentShift();
+    }
+
+    @Transactional
+    public VisionNfcShiftSession startFreshShiftSession(User user, String stationName) {
+        String station = (stationName == null || stationName.isBlank()) ? "STATION-1" : stationName.trim();
+        String shift = detectShiftForTapIn();
+        List<VisionNfcShiftSession> activeSessions = shiftSessionRepository.findByStationNameAndIsActiveTrue(station);
+        OffsetDateTime now = OffsetDateTime.now();
+        for (VisionNfcShiftSession s : activeSessions) {
+            s.setIsActive(false);
+            s.setTappedOutAt(now);
+        }
+        shiftSessionRepository.saveAll(activeSessions);
+
+        VisionNfcShiftSession session = VisionNfcShiftSession.builder()
+                .userId(user.getId())
+                .operatorName(user.getFullName())
+                .employeeCode(user.getEmployeeCode())
+                .role(user.getRole().name())
+                .nfcUid(user.getNfcUid() != null ? user.getNfcUid() : user.getUsername().toUpperCase())
+                .shiftName(shift)
+                .stationName(station)
+                .isActive(true)
+                .build();
+        return shiftSessionRepository.save(session);
+    }
+
     public String detectCurrentShift() {
         LocalTime now = ZonedDateTime.now(IST).toLocalTime();
         List<VisionShift> configured = visionShiftRepository.findByIsActiveTrueOrderByStartTimeAsc();
@@ -181,7 +232,7 @@ public class VisionService {
         }
 
         String station = (stationName == null || stationName.isBlank()) ? "STATION-1" : stationName.trim();
-        String shift = (shiftName == null || shiftName.isBlank()) ? detectCurrentShift() : shiftName.trim();
+        String shift = (shiftName == null || shiftName.isBlank()) ? detectShiftForTapIn() : shiftName.trim();
 
         User user = userRepository.findByNfcUidIgnoreCase(key)
                 .or(() -> userRepository.findByEmployeeCodeIgnoreCase(key))
