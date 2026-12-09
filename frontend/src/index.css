@@ -483,3 +483,44 @@ tbody tr:hover {
 .rfid-led-anim {
   animation: rfidLedGlow 2.8s ease-in-out infinite;
 }
+
+
+/* ── 3D Isometric RFID Card Tap Animation (LoginPage) ── */
+@keyframes rfidCard3dTap {
+  0%, 100% {
+    transform: translate3d(14px, -18px, 0) rotate(-8deg) scale(1.03);
+  }
+  40%, 58% {
+    transform: translate3d(0px, 6px, 0) rotate(0deg) scale(0.98);
+  }
+  84% {
+    transform: translate3d(14px, -18px, 0) rotate(-8deg) scale(1.03);
+  }
+}
+
+@keyframes rfidShadow3d {
+  0%, 100% {
+    opacity: 0.16;
+    transform: scale(0.75);
+  }
+  40%, 58% {
+    opacity: 0.55;
+    transform: scale(1.04);
+  }
+  84% {
+    opacity: 0.16;
+    transform: scale(0.75);
+  }
+}
+
+.rfid-card-3d {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: rfidCard3dTap 2.9s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+}
+
+.rfid-shadow-3d {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: rfidShadow3d 2.9s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+}

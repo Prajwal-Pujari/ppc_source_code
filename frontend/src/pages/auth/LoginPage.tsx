@@ -117,122 +117,11 @@ export default function LoginPage() {
           </p>
         </div>
 
-        {/* Quick 1-Tap RFID / NFC Shift Login */}
-        <form onSubmit={handleBadgeLogin} style={{ marginBottom: 20 }}>
-          <div
-            style={{
-              padding: 14,
-              borderRadius: 10,
-              background: 'var(--bone-white)',
-              border: '1px solid var(--silk)',
-            }}
-          >
-            <label
-              style={{
-                display: 'flex',
-                alignItems: 'center',
-                justifyContent: 'center',
-                gap: 6,
-                fontSize: 11,
-                fontWeight: 700,
-                textTransform: 'uppercase',
-                letterSpacing: '0.06em',
-                color: 'var(--copper-bronze)',
-                marginBottom: 8,
-              }}
-            >
-              <Nfc size={14} /> Tap RFID / NFC Card to Start Shift
-            </label>
-
-            {/* Animated Vector Illustration: Employee RFID Card Tapping Reader */}
-            <div style={{ display: 'flex', justifyContent: 'center', marginBottom: 10 }}>
-              <svg
-                width="200"
-                height="96"
-                viewBox="0 0 200 96"
-                fill="none"
-                xmlns="http://www.w3.org/2000/svg"
-                aria-label="Tap RFID card on reader"
-              >
-                {/* Subtle RF Pulse Waves on Reader Surface */}
-                <g className="rfid-wave-anim">
-                  <ellipse cx="100" cy="69" rx="34" ry="9" stroke="#8B6914" strokeWidth="1.5" strokeDasharray="4 3" />
-                  <ellipse cx="100" cy="69" rx="48" ry="13" stroke="#C5A059" strokeWidth="1.2" opacity="0.7" />
-                </g>
-
-                {/* USB Cable */}
-                <path d="M150 74 C166 74, 174 78, 186 76" stroke="#8C857D" strokeWidth="2.4" strokeLinecap="round" />
-
-                {/* Desktop RFID Reader Base */}
-                <rect x="48" y="58" width="104" height="28" rx="8" fill="#1C1A18" stroke="#3D3833" strokeWidth="1.2" />
-                <rect x="54" y="62" width="92" height="16" rx="5" fill="#2A2724" />
-                {/* Reader Tap Icon */}
-                <path d="M95 70 C97 67.5, 103 67.5, 105 70" stroke="#D4B06A" strokeWidth="1.4" strokeLinecap="round" />
-                <path d="M92 72.5 C96 69, 104 69, 108 72.5" stroke="#D4B06A" strokeWidth="1.2" strokeLinecap="round" opacity="0.65" />
-                {/* Reader Status LED (Lights Emerald on Card Contact) */}
-                <circle className="rfid-led-anim" cx="136" cy="70" r="3" fill="#8C857D" />
-
-                {/* Animated Floating & Tapping RFID Employee Card */}
-                <g className="rfid-card-anim">
-                  <rect
-                    x="62"
-                    y="16"
-                    width="76"
-                    height="46"
-                    rx="7"
-                    fill="#FAF8F5"
-                    stroke="#8B6914"
-                    strokeWidth="1.5"
-                  />
-                  {/* Copper accent strip */}
-                  <rect x="62" y="16" width="76" height="9" rx="4" fill="#8B6914" />
-                  {/* Chip */}
-                  <rect x="70" y="32" width="13" height="10" rx="2" fill="#D4B06A" stroke="#8B6914" strokeWidth="0.9" />
-                  <line x1="74" y1="32" x2="74" y2="42" stroke="#8B6914" strokeWidth="0.7" />
-                  <line x1="79" y1="32" x2="79" y2="42" stroke="#8B6914" strokeWidth="0.7" />
-                  {/* Employee ID lines */}
-                  <rect x="89" y="33" width="38" height="3.5" rx="1.75" fill="#1C1A18" opacity="0.75" />
-                  <rect x="89" y="40" width="26" height="2.8" rx="1.4" fill="#8C857D" opacity="0.7" />
-                  <rect x="70" y="50" width="46" height="2.5" rx="1.25" fill="#C5A059" opacity="0.7" />
-                </g>
-              </svg>
-            </div>
-            <div style={{ display: 'flex', gap: 8 }}>
-              <input
-                type="text"
-                autoFocus
-                className="input input-mono"
-                style={{ minHeight: 38, fontSize: 13, flex: 1, background: '#fff' }}
-                placeholder="Tap badge on USB reader..."
-                value={badgeUid}
-                onChange={(e) => setBadgeUid(e.target.value)}
-                disabled={badgeLoading}
-              />
-              <button
-                type="submit"
-                className="btn btn-primary"
-                disabled={badgeLoading || !badgeUid.trim()}
-                style={{ minHeight: 38, padding: '0 14px', fontSize: 12 }}
-              >
-                {badgeLoading ? '...' : 'Tap In'}
-              </button>
-            </div>
-            <div style={{ fontSize: 10, color: 'var(--ash)', marginTop: 6 }}>
-              Shop-floor employees open directly into the Quad Camera Display (with ±30 min shift grace).
-            </div>
-          </div>
-        </form>
-
-        <div style={{ display: 'flex', alignItems: 'center', gap: 10, marginBottom: 18 }}>
-          <div style={{ flex: 1, height: 1, background: 'var(--silk)' }} />
-          <span style={{ fontSize: 11, color: 'var(--ash)', fontWeight: 500 }}>OR SIGN IN WITH PASSWORD</span>
-          <div style={{ flex: 1, height: 1, background: 'var(--silk)' }} />
-        </div>
-
+        {/* Username & Password Sign In (Above) */}
         <form onSubmit={handleSubmit(onSubmit)}>
           {error && (
             <div style={{
-              padding: '10px 14px', borderRadius: 8, marginBottom: 20,
+              padding: '10px 14px', borderRadius: 8, marginBottom: 18,
               background: 'var(--status-rejected-bg)', color: 'var(--status-rejected)',
               fontSize: 13,
             }}>
@@ -240,7 +129,7 @@ export default function LoginPage() {
             </div>
           )}
 
-          <div style={{ marginBottom: 20 }}>
+          <div style={{ marginBottom: 16 }}>
             <label style={{ display: 'block', fontSize: 12, fontWeight: 500, color: 'var(--slate)', marginBottom: 6 }}>
               Username
             </label>
@@ -257,7 +146,7 @@ export default function LoginPage() {
             )}
           </div>
 
-          <div style={{ marginBottom: 28 }}>
+          <div style={{ marginBottom: 20 }}>
             <label style={{ display: 'block', fontSize: 12, fontWeight: 500, color: 'var(--slate)', marginBottom: 6 }}>
               Password
             </label>
@@ -298,7 +187,186 @@ export default function LoginPage() {
           </button>
         </form>
 
-        <p style={{ textAlign: 'center', fontSize: 11, color: 'var(--dust)', marginTop: 32 }}>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 10, margin: '20px 0 18px' }}>
+          <div style={{ flex: 1, height: 1, background: 'var(--silk)' }} />
+          <span style={{ fontSize: 11, color: 'var(--ash)', fontWeight: 500 }}>OR TAP SHIFT RFID / NFC CARD</span>
+          <div style={{ flex: 1, height: 1, background: 'var(--silk)' }} />
+        </div>
+
+        {/* 3D Isometric RFID / NFC Shift Login (Below) */}
+        <form onSubmit={handleBadgeLogin}>
+          <div
+            style={{
+              padding: 16,
+              borderRadius: 12,
+              background: 'linear-gradient(180deg, #FAF8F5 0%, #F2EDE4 100%)',
+              border: '1px solid var(--silk)',
+              boxShadow: 'inset 0 1px 0 rgba(255,255,255,0.8)',
+            }}
+          >
+            <label
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'center',
+                gap: 6,
+                fontSize: 11,
+                fontWeight: 700,
+                textTransform: 'uppercase',
+                letterSpacing: '0.07em',
+                color: 'var(--copper-bronze)',
+                marginBottom: 4,
+              }}
+            >
+              <Nfc size={14} /> Tap RFID / NFC Card to Start Shift
+            </label>
+
+            {/* 3D Isometric Animated RFID Reader + Floating Employee Card */}
+            <div style={{ display: 'flex', justifyContent: 'center', marginBottom: 10 }}>
+              <svg
+                width="240"
+                height="128"
+                viewBox="0 0 240 128"
+                fill="none"
+                xmlns="http://www.w3.org/2000/svg"
+                aria-label="3D RFID card tapping reader"
+              >
+                <defs>
+                  <linearGradient id="readerTop" x1="40" y1="62" x2="180" y2="108" gradientUnits="userSpaceOnUse">
+                    <stop offset="0%" stopColor="#35312D" />
+                    <stop offset="55%" stopColor="#1E1C1A" />
+                    <stop offset="100%" stopColor="#12110F" />
+                  </linearGradient>
+                  <linearGradient id="readerSideL" x1="40" y1="88" x2="120" y2="118" gradientUnits="userSpaceOnUse">
+                    <stop offset="0%" stopColor="#262320" />
+                    <stop offset="100%" stopColor="#0E0D0C" />
+                  </linearGradient>
+                  <linearGradient id="readerSideR" x1="120" y1="90" x2="195" y2="115" gradientUnits="userSpaceOnUse">
+                    <stop offset="0%" stopColor="#171513" />
+                    <stop offset="100%" stopColor="#0A0908" />
+                  </linearGradient>
+                  <linearGradient id="cardFace" x1="65" y1="18" x2="178" y2="70" gradientUnits="userSpaceOnUse">
+                    <stop offset="0%" stopColor="#FFFFFF" />
+                    <stop offset="60%" stopColor="#F5F0E6" />
+                    <stop offset="100%" stopColor="#E6DCCB" />
+                  </linearGradient>
+                  <linearGradient id="goldChip" x1="0" y1="0" x2="1" y2="1">
+                    <stop offset="0%" stopColor="#F2D48F" />
+                    <stop offset="50%" stopColor="#C89F46" />
+                    <stop offset="100%" stopColor="#8B6914" />
+                  </linearGradient>
+                  <filter id="softGlow" x="-40%" y="-40%" width="180%" height="180%">
+                    <feGaussianBlur stdDeviation="2.5" result="blur" />
+                    <feMerge>
+                      <feMergeNode in="blur" />
+                      <feMergeNode in="SourceGraphic" />
+                    </feMerge>
+                  </filter>
+                </defs>
+
+                {/* Floor ambient shadow under reader */}
+                <ellipse cx="118" cy="112" rx="76" ry="11" fill="#1C1A18" opacity="0.14" />
+
+                {/* 3D USB Cable coming out back-right */}
+                <path
+                  d="M174 79 C194 74, 204 82, 224 76"
+                  stroke="#5E5851"
+                  strokeWidth="3.2"
+                  strokeLinecap="round"
+                />
+                <path
+                  d="M174 78.2 C194 73.2, 204 81.2, 224 75.2"
+                  stroke="#9C948A"
+                  strokeWidth="0.9"
+                  strokeLinecap="round"
+                  opacity="0.6"
+                />
+
+                {/* 3D Extruded Isometric Reader Body (Left & Right vertical walls) */}
+                <path d="M44 85 L118 112 L118 100 L44 74 Z" fill="url(#readerSideL)" />
+                <path d="M118 112 L192 85 L192 74 L118 100 Z" fill="url(#readerSideR)" />
+
+                {/* 3D Top Beveled Face of Reader */}
+                <path
+                  d="M118 52 L192 74 L118 100 L44 74 Z"
+                  fill="url(#readerTop)"
+                  stroke="#4A443E"
+                  strokeWidth="1"
+                />
+                {/* Recessed Sensor Pad */}
+                <path
+                  d="M118 59 L174 75.5 L118 93.5 L62 75.5 Z"
+                  fill="#181614"
+                  stroke="#3A3530"
+                  strokeWidth="0.9"
+                />
+
+                {/* 3D Isometric Pulsing RF Rings on Sensor Surface */}
+                <g className="rfid-wave-anim">
+                  <ellipse cx="118" cy="76" rx="28" ry="10" stroke="#D4B06A" strokeWidth="1.4" strokeDasharray="4 3" />
+                  <ellipse cx="118" cy="76" rx="44" ry="15" stroke="#8B6914" strokeWidth="1.2" opacity="0.75" />
+                </g>
+
+                {/* Contactless Waves Symbol on Pad */}
+                <path d="M111 76 C114 73.5, 122 73.5, 125 76" stroke="#D4B06A" strokeWidth="1.3" strokeLinecap="round" opacity="0.7" />
+                <path d="M107 78.5 C112 75, 124 75, 129 78.5" stroke="#D4B06A" strokeWidth="1.1" strokeLinecap="round" opacity="0.45" />
+
+                {/* Glowing 3D Status LED on Front Bevel */}
+                <ellipse className="rfid-led-anim" cx="152" cy="84" rx="3.4" ry="1.8" fill="#8C857D" filter="url(#softGlow)" />
+
+                {/* Dynamic Cast Shadow of Floating Card on Reader Pad */}
+                <ellipse className="rfid-shadow-3d" cx="118" cy="77" rx="36" ry="11" fill="#000000" />
+
+                {/* 3D Floating & Tapping Isometric Employee RFID Card */}
+                <g className="rfid-card-3d">
+                  {/* Card 3D Edge Thickness */}
+                  <path d="M72 45 L126 64 L172 47 L172 44 L126 61 L72 42 Z" fill="#B79348" />
+                  {/* Card Top Surface */}
+                  <path
+                    d="M118 25 L172 44 L126 61 L72 42 Z"
+                    fill="url(#cardFace)"
+                    stroke="#8B6914"
+                    strokeWidth="1.3"
+                  />
+                  {/* Metallic Copper Header Band on Card */}
+                  <path d="M118 25 L172 44 L163 47.5 L109 28.5 Z" fill="#8B6914" />
+                  {/* Metallic Gold Smart Chip */}
+                  <path d="M97 38 L109 42.2 L101 45.5 L89 41.3 Z" fill="url(#goldChip)" stroke="#8B6914" strokeWidth="0.7" />
+                  {/* Embossed Text Lines in Isometric Perspective */}
+                  <path d="M116 40 L147 50.8" stroke="#1C1A18" strokeWidth="2.4" strokeLinecap="round" opacity="0.78" />
+                  <path d="M110 44 L134 52.4" stroke="#8C857D" strokeWidth="1.8" strokeLinecap="round" opacity="0.7" />
+                  {/* Specular Gloss Highlight */}
+                  <path d="M104 30 L132 39.5 L124 42.5 L96 33 Z" fill="#FFFFFF" opacity="0.32" />
+                </g>
+              </svg>
+            </div>
+
+            <div style={{ display: 'flex', gap: 8 }}>
+              <input
+                type="text"
+                className="input input-mono"
+                style={{ minHeight: 38, fontSize: 13, flex: 1, background: '#fff' }}
+                placeholder="Tap badge on USB reader..."
+                value={badgeUid}
+                onChange={(e) => setBadgeUid(e.target.value)}
+                disabled={badgeLoading}
+              />
+              <button
+                type="submit"
+                className="btn btn-primary"
+                disabled={badgeLoading || !badgeUid.trim()}
+                style={{ minHeight: 38, padding: '0 14px', fontSize: 12 }}
+              >
+                {badgeLoading ? '...' : 'Tap In'}
+              </button>
+            </div>
+            <div style={{ fontSize: 10, color: 'var(--ash)', marginTop: 6, textAlign: 'center' }}>
+              Shop-floor employees open directly into the Quad Camera Display (±30 min shift grace).
+            </div>
+          </div>
+        </form>
+
+        <p style={{ textAlign: 'center', fontSize: 11, color: 'var(--dust)', marginTop: 22 }}>
           Default: admin / Admin@123
         </p>
       </div>
