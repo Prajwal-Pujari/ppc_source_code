@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useState, useEffect, useCallback, useRef } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useForm } from 'react-hook-form';
 import { zodResolver } from '@hookform/resolvers/zod';
@@ -23,10 +23,14 @@ export default function LoginPage() {
   const [badgeUid, setBadgeUid] = useState('');
   const [badgeLoading, setBadgeLoading] = useState(false);
 
-  const handleBadgeLogin = async (e: React.FormEvent) => {
-    e.preventDefault();
-    const uid = badgeUid.trim();
+  const { register, handleSubmit, setValue, formState: { errors } } = useForm<LoginForm>({
+    resolver: zodResolver(loginSchema),
+  });
+
+  const submitBadgeUid = useCallback(async (rawUid: string) => {
+    const uid = rawUid.trim();
     if (!uid) return;
+    setBadgeUid(uid);
     setBadgeLoading(true);
     setError('');
     try {
@@ -56,11 +60,48 @@ export default function LoginPage() {
     } finally {
       setBadgeLoading(false);
     }
+  }, [navigate, setAuth]);
+
+  const handleBadgeLogin = async (e: React.FormEvent) => {
+    e.preventDefault();
+    await submitBadgeUid(badgeUid);
   };
 
-  const { register, handleSubmit, formState: { errors } } = useForm<LoginForm>({
-    resolver: zodResolver(loginSchema),
-  });
+  // Global USB HID RFID reader listener: catches fast card-tap bursts even if cursor is in Username or unfocused
+  const rfidBufRef = useRef('');
+  const rfidLastKeyRef = useRef(0);
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      const now = Date.now();
+      const gap = now - rfidLastKeyRef.current;
+
+      if (e.key === 'Enter') {
+        const captured = rfidBufRef.current.trim();
+        rfidBufRef.current = '';
+        // USB RFID readers send 6-18 alphanumeric/hex chars in rapid burst (< 80ms/char)
+        if (captured.length >= 6 && captured.length <= 20 && /^[0-9A-Za-z]+$/.test(captured) && gap < 120) {
+          e.preventDefault();
+          e.stopPropagation();
+          setValue('username', '');
+          submitBadgeUid(captured);
+        }
+        return;
+      }
+
+      if (e.key.length === 1 && !e.ctrlKey && !e.metaKey && !e.altKey) {
+        if (gap > 90) {
+          rfidBufRef.current = e.key;
+        } else {
+          rfidBufRef.current += e.key;
+        }
+        rfidLastKeyRef.current = now;
+      }
+    };
+
+    window.addEventListener('keydown', onKeyDown, true);
+    return () => window.removeEventListener('keydown', onKeyDown, true);
+  }, [submitBadgeUid, setValue]);
 
   const onSubmit = async (data: LoginForm) => {
     setLoading(true);
@@ -137,7 +178,6 @@ export default function LoginPage() {
               {...register('username')}
               className="input"
               placeholder="Enter username"
-              autoFocus
             />
             {errors.username && (
               <span style={{ fontSize: 12, color: 'var(--status-rejected)', marginTop: 4, display: 'block' }}>
@@ -391,6 +431,7 @@ export default function LoginPage() {
             <div style={{ display: 'flex', gap: 8 }}>
               <input
                 type="text"
+                autoFocus
                 className="input input-mono"
                 style={{ minHeight: 38, fontSize: 13, flex: 1, background: '#fff' }}
                 placeholder="Tap badge on USB reader..."
