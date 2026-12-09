@@ -155,17 +155,16 @@ export default function NcRecordsPage() {
     });
   }, [records, statusFilter, search]);
 
-  const handleClearSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
+  const clearNcNow = useCallback(async (overrideNfcUid?: string) => {
     if (!clearingTarget) return;
     setSubmittingClear(true);
     setClearError(null);
     try {
       await clearVisionNc(clearingTarget.id, {
-        nfcUid: clearNfcUid.trim() || undefined,
+        nfcUid: (overrideNfcUid ?? clearNfcUid).trim() || undefined,
         authorityPin: clearPin.trim() || undefined,
         disposition: clearDisposition,
-        remarks: clearRemarks.trim(),
+        remarks: clearRemarks.trim() || 'Cleared via Higher-Authority RFID/NFC Badge',
       });
       setClearingTarget(null);
       setClearNfcUid('');
@@ -177,7 +176,40 @@ export default function NcRecordsPage() {
     } finally {
       setSubmittingClear(false);
     }
+  }, [clearingTarget, clearNfcUid, clearPin, clearDisposition, clearRemarks, fetchNcs]);
+
+  const handleClearSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    await clearNcNow();
   };
+
+  // Global 1-Tap RFID listener while Clear NC Modal is open
+  useEffect(() => {
+    if (!clearingTarget) return;
+    let buf = '';
+    let lastTs = 0;
+    const onKey = (e: KeyboardEvent) => {
+      const now = Date.now();
+      const gap = now - lastTs;
+      if (e.key === 'Enter') {
+        const uid = buf.trim();
+        buf = '';
+        if (uid.length >= 6 && uid.length <= 20 && /^[0-9A-Za-z]+$/.test(uid) && gap < 120) {
+          e.preventDefault();
+          e.stopPropagation();
+          setClearNfcUid(uid);
+          clearNcNow(uid);
+        }
+        return;
+      }
+      if (e.key.length === 1 && !e.ctrlKey && !e.metaKey && !e.altKey) {
+        buf = gap > 90 ? e.key : buf + e.key;
+        lastTs = now;
+      }
+    };
+    window.addEventListener('keydown', onKey, true);
+    return () => window.removeEventListener('keydown', onKey, true);
+  }, [clearingTarget, clearNcNow]);
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 20 }}>
@@ -488,9 +520,10 @@ export default function NcRecordsPage() {
             <form onSubmit={handleClearSubmit} style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
               <div>
                 <label style={{ display: 'block', fontSize: 11, color: 'var(--slate)', marginBottom: 4 }}>
-                  Supervisor RFID / NFC Badge Tap
+                  Supervisor RFID / NFC Badge Tap (1-Tap Instant Clear)
                 </label>
                 <input
+                  autoFocus
                   className="input input-mono"
                   placeholder="Tap Supervisor RFID/NFC badge..."
                   value={clearNfcUid}
@@ -522,13 +555,12 @@ export default function NcRecordsPage() {
               </div>
               <div>
                 <label style={{ display: 'block', fontSize: 11, color: 'var(--slate)', marginBottom: 4 }}>
-                  Clearance Remarks *
+                  Clearance Remarks (Optional)
                 </label>
                 <textarea
                   className="input"
                   rows={3}
-                  required
-                  placeholder="Document containment / corrective action..."
+                  placeholder="Optional containment / corrective action remarks..."
                   value={clearRemarks}
                   onChange={(e) => setClearRemarks(e.target.value)}
                   style={{ padding: 10 }}

@@ -739,7 +739,7 @@ export default function AutoVisionInspectionPage() {
         nfcUid: clearNfcUid.trim() || undefined,
         authorityPin: clearPin.trim() || undefined,
         disposition: clearDisposition,
-        remarks: clearRemarks.trim(),
+        remarks: clearRemarks.trim() || 'Cleared via Higher-Authority RFID/NFC Badge',
       });
       setActiveLock(null);
       setClearNfcUid('');
@@ -1066,11 +1066,12 @@ export default function AutoVisionInspectionPage() {
                 <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(170px, 1fr))', gap: 10 }}>
                   <div>
                     <label style={{ display: 'block', fontSize: 11, fontWeight: 500, color: 'var(--slate)', marginBottom: 4 }}>
-                      Supervisor NFC Badge Tap
+                      Supervisor RFID / NFC Badge Tap (1-Tap Instant Clear)
                     </label>
                     <input
+                      autoFocus
                       className="input input-mono"
-                      placeholder="Tap Supervisor NFC..."
+                      placeholder="Tap Supervisor RFID/NFC..."
                       value={clearNfcUid}
                       onChange={(e) => setClearNfcUid(e.target.value)}
                       style={{ minHeight: 38 }}
@@ -1105,10 +1106,9 @@ export default function AutoVisionInspectionPage() {
                 <div style={{ display: 'flex', gap: 10, alignItems: 'center', flexWrap: 'wrap' }}>
                   <input
                     className="input"
-                    placeholder="Corrective action / supervisor remarks (required for audit trail)..."
+                    placeholder="Optional corrective action / supervisor remarks..."
                     value={clearRemarks}
                     onChange={(e) => setClearRemarks(e.target.value)}
-                    required
                     style={{ flex: 1, minHeight: 38, minWidth: 240 }}
                   />
                   <button
