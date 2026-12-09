@@ -427,3 +427,59 @@ tbody tr:hover {
     max-width: 100% !important;
   }
 }
+
+
+/* ── RFID / NFC Card Tap Vector Animation (LoginPage) ── */
+@keyframes rfidCardTap {
+  0%, 100% {
+    transform: translate(0px, -10px) rotate(-6deg);
+  }
+  38%, 56% {
+    transform: translate(0px, 6px) rotate(0deg);
+  }
+  80% {
+    transform: translate(0px, -10px) rotate(-6deg);
+  }
+}
+
+@keyframes rfidWavePulse {
+  0%, 30% {
+    opacity: 0;
+    transform: scale(0.75);
+  }
+  45% {
+    opacity: 0.9;
+    transform: scale(1.05);
+  }
+  75%, 100% {
+    opacity: 0;
+    transform: scale(1.35);
+  }
+}
+
+@keyframes rfidLedGlow {
+  0%, 34%, 72%, 100% {
+    fill: #8C857D;
+    opacity: 0.55;
+  }
+  42%, 62% {
+    fill: #34D399;
+    opacity: 1;
+  }
+}
+
+.rfid-card-anim {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: rfidCardTap 2.8s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+}
+
+.rfid-wave-anim {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: rfidWavePulse 2.8s ease-out infinite;
+}
+
+.rfid-led-anim {
+  animation: rfidLedGlow 2.8s ease-in-out infinite;
+}
