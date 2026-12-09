@@ -44,7 +44,7 @@ export default function LoginPage() {
           res.data.accessToken,
           res.data.refreshToken
         );
-        navigate(res.data.user.role === 'WORKER' ? '/my-tasks' : '/dashboard');
+        navigate(res.data.user.role === 'WORKER' ? '/pqc/auto-vision-inspection' : '/pqc/vision-intelligence');
       }
     } catch (err: any) {
       setError(err.response?.data?.message || 'Login failed. Please check credentials.');

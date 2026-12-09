@@ -98,6 +98,6 @@ function PlaceholderPage({ title }: { title: string }) {
 
 function RoleRedirect() {
   const user = useAuthStore((s) => s.user);
-  if (user?.role === 'WORKER') return <Navigate to="/my-tasks" replace />;
-  return <Navigate to="/dashboard" replace />;
+  if (user?.role === 'WORKER') return <Navigate to="/pqc/auto-vision-inspection" replace />;
+  return <Navigate to="/pqc/vision-intelligence" replace />;
 }

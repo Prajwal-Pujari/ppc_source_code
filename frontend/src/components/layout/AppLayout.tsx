@@ -5,58 +5,32 @@ import { useUiStore } from '@/store/uiStore';
 import { useNotificationStore } from '@/store/notificationStore';
 import { useWebSocket } from '@/websocket/useWebSocket';
 import {
-  LayoutDashboard, ClipboardList, Wrench, Package, AlertTriangle,
-  BarChart3, Database, FileText, Settings, Bell, Menu, LogOut,
-  ChevronRight, Users, Shield, Gauge, CheckCircle, CheckCheck, X, ScanBarcode, Target, Cpu, LayoutGrid
+  AlertTriangle,
+  BarChart3, FileText, Settings, Bell, Menu, LogOut,
+  ChevronRight, Users, Shield, CheckCircle, CheckCheck, X, ScanBarcode, Target, Cpu, LayoutGrid
 } from 'lucide-react';
 
 const navSections = [
   {
-    title: 'Overview',
-    items: [
-      { label: 'Dashboard', path: '/dashboard', icon: LayoutDashboard, roles: ['ADMIN', 'SUPERVISOR', 'QUALITY_INSPECTOR', 'VIEWER'] },
-    ],
-  },
-  {
-    title: 'Work Floor',
-    items: [
-      { label: 'My Tasks', path: '/my-tasks', icon: ClipboardList, roles: ['WORKER'] },
-      { label: 'Calibration Tasks', path: '/calibration-tasks', icon: ClipboardList, roles: ['WORKER'], condition: (u: any) => u?.isCalibrationWorker },
-      { label: 'Completed Work', path: '/completed-tasks', icon: CheckCircle, roles: ['WORKER'] },
-      { label: 'Assign Operations', path: '/assign-operations', icon: Users, roles: ['SUPERVISOR', 'ADMIN'] },
-    ],
-  },
-  {
-    title: 'Work Orders',
-    items: [
-      { label: 'Work Orders', path: '/purchase-orders', icon: Package, roles: ['ADMIN', 'SUPERVISOR', 'QUALITY_INSPECTOR'] },
-      { label: 'Job Cards', path: '/job-cards', icon: Gauge, roles: ['ADMIN', 'SUPERVISOR', 'QUALITY_INSPECTOR'] },
-    ],
-  },
-  {
     title: 'Quality',
     items: [
-      { label: 'NC Records', path: '/nc-records', icon: AlertTriangle, roles: ['ADMIN', 'SUPERVISOR', 'QUALITY_INSPECTOR'] },
-      { label: 'Auto-Vision Inspect', path: '/pqc/auto-vision-inspection', icon: ScanBarcode, roles: ['ADMIN', 'QUALITY_INSPECTOR', 'SUPERVISOR'] },
-      { label: '24/7 Quad Monitor', path: '/pqc/vision-floor', icon: LayoutGrid, roles: ['ADMIN', 'QUALITY_INSPECTOR', 'SUPERVISOR', 'VIEWER'] },
+      { label: 'Auto-Vision Inspect', path: '/pqc/auto-vision-inspection', icon: ScanBarcode, roles: ['ADMIN', 'QUALITY_INSPECTOR', 'SUPERVISOR', 'WORKER'] },
+      { label: '24/7 Quad Monitor', path: '/pqc/vision-floor', icon: LayoutGrid, roles: ['ADMIN', 'QUALITY_INSPECTOR', 'SUPERVISOR', 'VIEWER', 'WORKER'] },
       { label: 'AI Model Studio', path: '/pqc/vision-studio', icon: Cpu, roles: ['ADMIN', 'QUALITY_INSPECTOR'] },
       { label: 'Vision Results & NC', path: '/pqc/vision-results', icon: Target, roles: ['ADMIN', 'QUALITY_INSPECTOR', 'SUPERVISOR'] },
-      { label: 'Report Approvals', path: '/approvals', icon: CheckCheck, roles: ['ADMIN'] },
+      { label: 'NC Records', path: '/nc-records', icon: AlertTriangle, roles: ['ADMIN', 'SUPERVISOR', 'QUALITY_INSPECTOR'] },
     ],
   },
   {
     title: 'Intelligence',
     items: [
       { label: 'Vision Intelligence', path: '/pqc/vision-intelligence', icon: BarChart3, roles: ['ADMIN', 'SUPERVISOR', 'QUALITY_INSPECTOR', 'VIEWER'] },
-      { label: 'Analytics', path: '/analytics', icon: BarChart3, roles: ['ADMIN', 'SUPERVISOR'] },
-      { label: 'Operations Tracking', path: '/operations-tracking', icon: Wrench, roles: ['ADMIN', 'SUPERVISOR', 'QUALITY_INSPECTOR'] },
-      { label: 'Reports', path: '/reports', icon: FileText, roles: ['ADMIN', 'SUPERVISOR', 'QUALITY_INSPECTOR'] },
     ],
   },
   {
     title: 'System',
     items: [
-      { label: 'Users', path: '/settings/users', icon: Settings, roles: ['ADMIN'] },
+      { label: 'Users', path: '/settings/users', icon: Users, roles: ['ADMIN'] },
       { label: 'Settings', path: '/settings', icon: Settings, roles: ['ADMIN'] },
     ],
   },
@@ -169,11 +143,7 @@ export default function AppLayout() {
         {/* Navigation */}
         <nav style={{ flex: 1, overflow: 'auto', padding: '12px 12px' }}>
           {navSections.map((section) => {
-            const visibleItems = section.items.filter((item) => {
-              const roleMatch = item.roles.includes(userRole);
-              const conditionMatch = item.condition ? item.condition(user) : true;
-              return roleMatch && conditionMatch;
-            });
+            const visibleItems = section.items.filter((item) => item.roles.includes(userRole));
             if (visibleItems.length === 0) return null;
             return (
               <div key={section.title} style={{ marginBottom: 20 }}>
