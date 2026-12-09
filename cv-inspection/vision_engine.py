@@ -223,22 +223,38 @@ class OpticalPipeline:
     def _capture_loop(self):
         self._open_source()
         frame_count = 0
+        consecutive_failures = 0
         t0 = time.time()
+        last_retry_t = time.time()
 
         while self._running:
             if self._reconnect_flag.is_set():
                 self._reconnect_flag.clear()
                 self._open_source()
                 frame_count = 0
+                consecutive_failures = 0
                 t0 = time.time()
+                last_retry_t = time.time()
 
             if not self.connected or self.cap is None:
+                # Auto hot-plug detection: retry opening the camera every 3s when plugged in later
+                src_lower = (self.source or "").strip().lower()
+                if src_lower and src_lower not in ("none", "off", "disabled"):
+                    now_t = time.time()
+                    if now_t - last_retry_t >= 3.0:
+                        last_retry_t = now_t
+                        self._open_source()
+                        frame_count = 0
+                        consecutive_failures = 0
+                        t0 = time.time()
+                        continue
                 time.sleep(0.25)
                 continue
 
             try:
                 ok, frame = self.cap.read()
                 if ok and frame is not None and frame.size > 0:
+                    consecutive_failures = 0
                     h, w = frame.shape[:2]
                     with self._lock:
                         self._frame = frame
@@ -250,10 +266,22 @@ class OpticalPipeline:
                         frame_count = 0
                         t0 = time.time()
                 else:
+                    consecutive_failures += 1
+                    if consecutive_failures >= 30:
+                        self.last_error = "Camera stream interrupted — waiting for hot-plug reconnect"
+                        self.connected = False
+                        self.fps = 0.0
+                        with self._lock:
+                            self._frame = None
+                        last_retry_t = time.time()
                     time.sleep(0.03)
             except Exception as exc:
                 self.last_error = str(exc)
                 self.connected = False
+                self.fps = 0.0
+                with self._lock:
+                    self._frame = None
+                last_retry_t = time.time()
                 time.sleep(0.5)
 
     def _serial_scanner_loop(self):
