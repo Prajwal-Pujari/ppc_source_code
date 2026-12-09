@@ -107,6 +107,7 @@ export default function AutoVisionInspectionPage() {
   const [restRemainingSec, setRestRemainingSec] = useState<number>(0);
   const [fixtureSeated, setFixtureSeated] = useState(false);
   const [barcodeMode, setBarcodeMode] = useState<'both' | 'scanner' | 'camera'>('both');
+  const [selectedCamera, setSelectedCamera] = useState<string>('CAM-1');
   const [lockProgress, setLockProgress] = useState(0);
   const [lockTone, setLockTone] = useState<'pass' | 'fail' | 'idle'>('idle');
   const [lockHint, setLockHint] = useState<string>('SCAN 2D BARCODE TO START');
@@ -1155,6 +1156,14 @@ export default function AutoVisionInspectionPage() {
             engineUrl={engineUrl}
             live={live}
             engineOnline={engineOnline}
+            selectedCamera={selectedCamera}
+            onSelectCamera={setSelectedCamera}
+            cameraOptions={[
+              { id: 'CAM-1', label: 'CAM-1 · M6 Thread' },
+              { id: 'CAM-2', label: 'CAM-2 · Flange Bore' },
+              { id: 'CAM-3', label: 'CAM-3 · Holset Hole #1' },
+              { id: 'CAM-4', label: 'CAM-4 · Holset Hole #2' },
+            ]}
             expectedClass={activeSerial && !completedSummary ? activeCheckpoint?.spec.expectedClass : undefined}
             checkpointLabel={
               activeSerial && !completedSummary

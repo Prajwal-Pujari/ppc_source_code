@@ -15,6 +15,9 @@ interface OpticalViewfinderProps {
   onToggleControls?: () => void;
   minHeight?: number;
   footerSlot?: React.ReactNode;
+  selectedCamera?: string;
+  cameraOptions?: Array<{ id: string; label: string }>;
+  onSelectCamera?: (camId: string) => void;
 }
 
 const CLASS_LABELS: Record<string, string> = {
@@ -41,7 +44,14 @@ export default function OpticalViewfinder({
   onToggleControls,
   minHeight = 460,
   footerSlot,
+  selectedCamera,
+  cameraOptions,
+  onSelectCamera,
 }: OpticalViewfinderProps) {
+  const streamPath =
+    selectedCamera && selectedCamera !== 'CAM-1'
+      ? `/api/cameras/${encodeURIComponent(selectedCamera)}/stream?quality=82`
+      : '/api/stream?quality=82';
   const camConnected = Boolean(engineOnline && live?.camera?.connected);
   const cls = live?.class_name || 'background';
   const conf = live?.confidence ?? 0;
@@ -105,7 +115,8 @@ export default function OpticalViewfinder({
       <div style={{ position: 'relative', flex: 1, display: 'flex', alignItems: 'center', justifyContent: 'center', minHeight: minHeight - 64 }}>
         {engineOnline ? (
           <img
-            src={`${engineUrl}/api/stream?quality=82`}
+            key={streamPath}
+            src={`${engineUrl}${streamPath}`}
             alt="Live Optical Sensor Stream"
             style={{
               width: '100%',
@@ -193,6 +204,35 @@ export default function OpticalViewfinder({
           </div>
 
           <div style={{ display: 'flex', alignItems: 'center', gap: 8, pointerEvents: 'auto' }}>
+            {/* Single Compact Camera Switcher Dropdown */}
+            {cameraOptions && cameraOptions.length > 0 && onSelectCamera && (
+              <select
+                value={selectedCamera || cameraOptions[0].id}
+                onChange={(e) => onSelectCamera(e.target.value)}
+                title="Switch Active Camera Feed"
+                className="font-mono"
+                style={{
+                  height: 30,
+                  padding: '0 10px',
+                  borderRadius: 999,
+                  background: 'rgba(18, 17, 15, 0.84)',
+                  backdropFilter: 'blur(10px)',
+                  border: '1px solid rgba(212, 176, 106, 0.45)',
+                  color: '#F5F2ED',
+                  fontSize: 11,
+                  fontWeight: 600,
+                  cursor: 'pointer',
+                  outline: 'none',
+                }}
+              >
+                {cameraOptions.map((c) => (
+                  <option key={c.id} value={c.id} style={{ background: '#1C1A18', color: '#F5F2ED' }}>
+                    {c.label}
+                  </option>
+                ))}
+              </select>
+            )}
+
             {/* Part Identity Anti-Spoof Pill */}
             {camConnected && (
               <div
