@@ -11,6 +11,8 @@ import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
+import java.time.Duration;
+import java.time.LocalTime;
 import java.time.OffsetDateTime;
 import java.time.ZoneId;
 import java.time.ZonedDateTime;
@@ -29,6 +31,7 @@ public class VisionService {
     private final VisionInspectionCheckpointRepository checkpointRepository;
     private final VisionNfcShiftSessionRepository shiftSessionRepository;
     private final VisionNcEscalationRepository escalationRepository;
+    private final VisionShiftRepository visionShiftRepository;
     private final UserRepository userRepository;
     private final FactoryRepository factoryRepository;
     private final MesEventPublisher eventPublisher;
@@ -39,6 +42,7 @@ public class VisionService {
             VisionInspectionCheckpointRepository checkpointRepository,
             VisionNfcShiftSessionRepository shiftSessionRepository,
             VisionNcEscalationRepository escalationRepository,
+            VisionShiftRepository visionShiftRepository,
             UserRepository userRepository,
             FactoryRepository factoryRepository,
             MesEventPublisher eventPublisher,
@@ -48,14 +52,66 @@ public class VisionService {
         this.checkpointRepository = checkpointRepository;
         this.shiftSessionRepository = shiftSessionRepository;
         this.escalationRepository = escalationRepository;
+        this.visionShiftRepository = visionShiftRepository;
         this.userRepository = userRepository;
         this.factoryRepository = factoryRepository;
         this.eventPublisher = eventPublisher;
         this.emailService = emailService;
     }
 
+    public List<VisionShift> listShifts() {
+        return visionShiftRepository.findAllByOrderByStartTimeAsc();
+    }
+
+    @Transactional
+    public VisionShift createShift(String shiftName, String startTime, String endTime, Integer breakMins) {
+        if (shiftName == null || shiftName.isBlank()) {
+            throw new IllegalArgumentException("Shift name is required.");
+        }
+        String st = normalizeHhMm(startTime);
+        String et = normalizeHhMm(endTime);
+        VisionShift s = new VisionShift();
+        s.setShiftName(shiftName.trim());
+        s.setStartTime(st);
+        s.setEndTime(et);
+        s.setBreakMins(breakMins != null ? Math.max(0, breakMins) : 0);
+        s.setIsActive(Boolean.TRUE);
+        s.setCreatedAt(OffsetDateTime.now());
+        return visionShiftRepository.save(s);
+    }
+
+    @Transactional
+    public void deleteShift(Long id) {
+        visionShiftRepository.deleteById(id);
+    }
+
+    private String normalizeHhMm(String raw) {
+        if (raw == null || raw.isBlank()) {
+            throw new IllegalArgumentException("Start and end times are required (HH:mm).");
+        }
+        String clean = raw.trim();
+        if (clean.length() >= 5) clean = clean.substring(0, 5);
+        LocalTime.parse(clean); // validates HH:mm
+        return clean;
+    }
+
     public String detectCurrentShift() {
-        int hour = ZonedDateTime.now(IST).getHour();
+        LocalTime now = ZonedDateTime.now(IST).toLocalTime();
+        List<VisionShift> configured = visionShiftRepository.findByIsActiveTrueOrderByStartTimeAsc();
+        for (VisionShift s : configured) {
+            try {
+                LocalTime start = LocalTime.parse(s.getStartTime().substring(0, 5));
+                LocalTime end = LocalTime.parse(s.getEndTime().substring(0, 5));
+                boolean inRange = start.isBefore(end)
+                        ? (!now.isBefore(start) && now.isBefore(end))
+                        : (!now.isBefore(start) || now.isBefore(end)); // overnight shift
+                if (inRange) {
+                    return s.getShiftName() + " (" + s.getStartTime() + " - " + s.getEndTime() + ")";
+                }
+            } catch (Exception ignored) {
+            }
+        }
+        int hour = now.getHour();
         if (hour >= 6 && hour < 14) return "Shift A (06:00 - 14:00)";
         if (hour >= 14 && hour < 22) return "Shift B (14:00 - 22:00)";
         return "Shift C (22:00 - 06:00)";
@@ -138,9 +194,24 @@ public class VisionService {
             throw new IllegalStateException("User account '" + user.getFullName() + "' is inactive.");
         }
 
-        // End any previously active sessions on this station
+        // Check if the SAME operator is already active on this station -> Tap again = Sign Out!
         List<VisionNfcShiftSession> activeSessions = shiftSessionRepository.findByStationNameAndIsActiveTrue(station);
         OffsetDateTime now = OffsetDateTime.now();
+
+        for (VisionNfcShiftSession active : activeSessions) {
+            boolean sameUser = active.getUserId() != null && active.getUserId().equals(user.getId());
+            if (sameUser) {
+                // Prevent accidental instant double-read (< 4 seconds) from immediately logging out
+                if (active.getTappedInAt() != null && Duration.between(active.getTappedInAt(), now).getSeconds() < 4) {
+                    return active;
+                }
+                active.setIsActive(false);
+                active.setTappedOutAt(now);
+                return shiftSessionRepository.save(active);
+            }
+        }
+
+        // Otherwise end any previously active sessions on this station and sign this operator IN
         for (VisionNfcShiftSession s : activeSessions) {
             s.setIsActive(false);
             s.setTappedOutAt(now);

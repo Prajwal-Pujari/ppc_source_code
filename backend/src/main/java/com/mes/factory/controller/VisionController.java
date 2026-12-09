@@ -184,6 +184,33 @@ public class VisionController {
     }
 
     // -------------------------------------------------------------------------
+    // Configurable Factory Shifts (Settings -> Shift Management)
+    // -------------------------------------------------------------------------
+    @GetMapping("/shifts")
+    public ResponseEntity<?> listShifts() {
+        return ResponseEntity.ok(visionService.listShifts());
+    }
+
+    @PostMapping("/shifts")
+    public ResponseEntity<?> createShift(@RequestBody Map<String, Object> body) {
+        try {
+            String shiftName = body.get("shiftName") != null ? String.valueOf(body.get("shiftName")) : null;
+            String startTime = body.get("startTime") != null ? String.valueOf(body.get("startTime")) : null;
+            String endTime = body.get("endTime") != null ? String.valueOf(body.get("endTime")) : null;
+            Integer breakMins = body.get("breakMins") != null ? Integer.parseInt(String.valueOf(body.get("breakMins"))) : 0;
+            return ResponseEntity.ok(visionService.createShift(shiftName, startTime, endTime, breakMins));
+        } catch (Exception ex) {
+            return ResponseEntity.badRequest().body(Collections.singletonMap("error", ex.getMessage()));
+        }
+    }
+
+    @DeleteMapping("/shifts/{id}")
+    public ResponseEntity<?> deleteShift(@PathVariable Long id) {
+        visionService.deleteShift(id);
+        return ResponseEntity.ok(Collections.singletonMap("message", "Shift removed."));
+    }
+
+    // -------------------------------------------------------------------------
     // System Administrator / Developer: Purge All Vision Operational Data
     // -------------------------------------------------------------------------
     @PostMapping("/admin/purge-all")

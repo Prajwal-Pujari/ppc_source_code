@@ -716,7 +716,7 @@ export default function AutoVisionInspectionPage() {
         shiftName: currentShift,
         stationName: STATION_NAME,
       });
-      setShiftSession(session);
+      setShiftSession(session?.isActive ? session : null);
       setNfcInput('');
       setShowNfcModal(false);
     } catch (err: any) {

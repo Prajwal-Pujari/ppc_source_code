@@ -23,6 +23,7 @@ import {
   RotateCcw,
   Upload,
   ShieldAlert,
+  Clock,
 } from 'lucide-react';
 import { useAuthStore } from '@/store/authStore';
 import { reportConfigApi, type ReportConfig } from '@/api/reportConfig.api';
@@ -41,12 +42,16 @@ import {
   restoreVisionArchiveFromPath,
   restoreVisionArchiveUpload,
   purgeAllVisionData,
+  getVisionShifts,
+  createVisionShift,
+  deleteVisionShift,
 } from '@/api/vision.api';
 import type {
   VisionEmailSettingsDto,
   VisionBackupSettingsDto,
   VisionFolderBrowseResponse,
   VisionArchiveListResponse,
+  VisionShiftDto,
 } from '@/api/vision.api';
 
 function formatBytes(bytes: number): string {
@@ -67,6 +72,11 @@ export default function SettingsPage() {
   const [currentTab, setCurrentTab] = useState<'system' | 'backup'>('system');
   const [purgeKey, setPurgeKey] = useState('');
   const [purging, setPurging] = useState(false);
+
+  // ── Shift Management State ──
+  const [shifts, setShifts] = useState<VisionShiftDto[]>([]);
+  const [newShift, setNewShift] = useState({ shiftName: '', startTime: '', endTime: '', breakMins: 0 });
+  const [savingShift, setSavingShift] = useState(false);
 
   // ── Company Profile & Report Layout State ──
   const [config, setConfig] = useState<ReportConfig>({
@@ -136,7 +146,39 @@ export default function SettingsPage() {
       .then((d) => setEmailCfg({ ...d, smtpPassword: '' }))
       .catch(() => {});
     fetchBackupData();
+    getVisionShifts().then(setShifts).catch(() => {});
   }, []);
+
+  const handleAddShift = async () => {
+    if (!newShift.shiftName.trim() || !newShift.startTime || !newShift.endTime) return;
+    setSavingShift(true);
+    try {
+      await createVisionShift({
+        shiftName: newShift.shiftName.trim(),
+        startTime: newShift.startTime,
+        endTime: newShift.endTime,
+        breakMins: newShift.breakMins || 0,
+      });
+      setNewShift({ shiftName: '', startTime: '', endTime: '', breakMins: 0 });
+      const list = await getVisionShifts();
+      setShifts(list);
+    } catch (err: any) {
+      alert(err?.response?.data?.error || 'Failed to add shift');
+    } finally {
+      setSavingShift(false);
+    }
+  };
+
+  const handleDeleteShift = async (id?: number) => {
+    if (!id) return;
+    try {
+      await deleteVisionShift(id);
+      const list = await getVisionShifts();
+      setShifts(list);
+    } catch {
+      alert('Failed to remove shift');
+    }
+  };
 
   const fetchConfig = async () => {
     try {
@@ -847,8 +889,112 @@ export default function SettingsPage() {
             alignItems: 'flex-start',
           }}
         >
-          {/* Left Column: Backup Folder Config + SMTP Email Config */}
+          {/* Left Column: Shift Management + Backup Folder Config + SMTP Email Config */}
           <div style={{ display: 'flex', flexDirection: 'column', gap: 24 }}>
+            {/* ─── Shift Management Card (kap_eng style) ─── */}
+            <div className="card" style={{ padding: 24 }}>
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 16 }}>
+                <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+                  <Clock size={18} color="var(--copper-bronze)" />
+                  <div>
+                    <h3 style={{ fontSize: 15, fontWeight: 600, color: 'var(--charcoal)', margin: 0 }}>
+                      Shift Management
+                    </h3>
+                    <p style={{ fontSize: 11, color: 'var(--ash)', margin: '2px 0 0' }}>
+                      Auto-tags every inspected part by active shift for filtering &amp; shift reports
+                    </p>
+                  </div>
+                </div>
+                <span className="badge badge-queued">{shifts.length} Active</span>
+              </div>
+
+              <div className="table-container" style={{ border: '1px solid var(--silk)' }}>
+                <table>
+                  <thead>
+                    <tr>
+                      <th>Shift Name</th>
+                      <th style={{ width: 85, textAlign: 'center' }}>Start</th>
+                      <th style={{ width: 85, textAlign: 'center' }}>End</th>
+                      <th style={{ width: 70, textAlign: 'center' }}>Break</th>
+                      <th style={{ width: 65, textAlign: 'right' }}>Action</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {shifts.map((s) => (
+                      <tr key={s.id} style={{ borderBottom: '1px solid var(--silk)' }}>
+                        <td style={{ fontWeight: 600, fontSize: 13, color: 'var(--charcoal)' }}>{s.shiftName}</td>
+                        <td className="font-mono" style={{ textAlign: 'center', fontSize: 12 }}>{s.startTime}</td>
+                        <td className="font-mono" style={{ textAlign: 'center', fontSize: 12 }}>{s.endTime}</td>
+                        <td className="font-mono" style={{ textAlign: 'center', fontSize: 12 }}>{s.breakMins}m</td>
+                        <td style={{ textAlign: 'right' }}>
+                          <button
+                            type="button"
+                            onClick={() => handleDeleteShift(s.id)}
+                            style={{ background: 'none', border: 'none', cursor: 'pointer', color: 'var(--status-rejected)' }}
+                            title="Remove Shift"
+                          >
+                            <Trash2 size={14} />
+                          </button>
+                        </td>
+                      </tr>
+                    ))}
+                    <tr>
+                      <td style={{ padding: '8px' }}>
+                        <input
+                          type="text"
+                          className="input"
+                          style={{ minHeight: 32, fontSize: 12 }}
+                          placeholder="e.g. Shift A"
+                          value={newShift.shiftName}
+                          onChange={(e) => setNewShift({ ...newShift, shiftName: e.target.value })}
+                        />
+                      </td>
+                      <td style={{ padding: '8px' }}>
+                        <input
+                          type="time"
+                          className="input font-mono"
+                          style={{ minHeight: 32, fontSize: 11, padding: '0 6px' }}
+                          value={newShift.startTime}
+                          onChange={(e) => setNewShift({ ...newShift, startTime: e.target.value })}
+                        />
+                      </td>
+                      <td style={{ padding: '8px' }}>
+                        <input
+                          type="time"
+                          className="input font-mono"
+                          style={{ minHeight: 32, fontSize: 11, padding: '0 6px' }}
+                          value={newShift.endTime}
+                          onChange={(e) => setNewShift({ ...newShift, endTime: e.target.value })}
+                        />
+                      </td>
+                      <td style={{ padding: '8px' }}>
+                        <input
+                          type="number"
+                          min={0}
+                          className="input font-mono"
+                          style={{ minHeight: 32, fontSize: 11, padding: '0 6px', width: 58 }}
+                          placeholder="0"
+                          value={newShift.breakMins || ''}
+                          onChange={(e) => setNewShift({ ...newShift, breakMins: parseInt(e.target.value, 10) || 0 })}
+                        />
+                      </td>
+                      <td style={{ padding: '8px', textAlign: 'right' }}>
+                        <button
+                          type="button"
+                          className="btn btn-primary"
+                          onClick={handleAddShift}
+                          disabled={savingShift || !newShift.shiftName.trim() || !newShift.startTime || !newShift.endTime}
+                          style={{ minHeight: 32, padding: '0 10px', fontSize: 11, gap: 4 }}
+                        >
+                          <Plus size={13} /> Add
+                        </button>
+                      </td>
+                    </tr>
+                  </tbody>
+                </table>
+              </div>
+            </div>
+
             {renderBackupConfigCard(true)}
 
             {/* ─── SMTP Email Configuration (GoDaddy — kap_eng EmailSettingsPage style) ─── */}

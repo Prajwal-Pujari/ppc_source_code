@@ -418,6 +418,28 @@ export const signOutNfcSession = (stationName = 'STATION-1') =>
 export const getNfcShiftSessions = () =>
   api.get<VisionNfcShiftSession[]>('/vision/nfc/sessions').then((r) => r.data);
 
+export interface VisionShiftDto {
+  id?: number;
+  shiftName: string;
+  startTime: string;
+  endTime: string;
+  breakMins: number;
+  isActive?: boolean;
+}
+
+export const getVisionShifts = () =>
+  api.get<VisionShiftDto[]>('/vision/shifts').then((r) => r.data);
+
+export const createVisionShift = (payload: {
+  shiftName: string;
+  startTime: string;
+  endTime: string;
+  breakMins?: number;
+}) => api.post<VisionShiftDto>('/vision/shifts', payload).then((r) => r.data);
+
+export const deleteVisionShift = (id: number) =>
+  api.delete(`/vision/shifts/${id}`).then((r) => r.data);
+
 export const getNfcUsers = () =>
   api.get<VisionNfcUser[]>('/vision/nfc/users').then((r) => r.data);
 

@@ -1,9 +1,11 @@
 import { useState, useEffect, useRef } from 'react';
 import { getUsersApi, toggleUserPermissionApi, toggleCalibrationWorkerApi, updateUserSignatureApi } from '@/api/users.api';
+import { getNfcUsers, updateUserNfcBadge, getNfcShiftSessions } from '@/api/vision.api';
+import type { VisionNfcShiftSession } from '@/api/vision.api';
 import { useAuthStore } from '@/store/authStore';
 import { useNotificationStore } from '@/store/notificationStore';
 import type { User } from '@/types/domain.types';
-import { Plus, Shield, User as UserIcon, Settings2, RefreshCw, PenTool, Upload, Check, X } from 'lucide-react';
+import { Plus, Shield, User as UserIcon, Settings2, RefreshCw, PenTool, Upload, Check, X, Nfc, Save, Clock } from 'lucide-react';
 import UserCreateForm from './components/UserCreateForm';
 
 export default function UserManagementPage() {
@@ -13,6 +15,9 @@ export default function UserManagementPage() {
   const [editingSignUser, setEditingSignUser] = useState<User | null>(null);
   const [signInput, setSignInput] = useState('');
   const [savingSign, setSavingSign] = useState(false);
+  const [nfcDrafts, setNfcDrafts] = useState<Record<string, { nfcUid: string; authorityPin: string; hasPin: boolean }>>({});
+  const [savingBadgeId, setSavingBadgeId] = useState<string | null>(null);
+  const [shiftSessions, setShiftSessions] = useState<VisionNfcShiftSession[]>([]);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const currentUser = useAuthStore((s) => s.user);
   const addNotification = useNotificationStore((s) => s.addNotification);
@@ -20,12 +25,45 @@ export default function UserManagementPage() {
   const fetchUsers = async () => {
     setLoading(true);
     try {
-      const res = await getUsersApi();
+      const [res, nfcList, sessList] = await Promise.all([
+        getUsersApi(),
+        getNfcUsers().catch(() => []),
+        getNfcShiftSessions().catch(() => []),
+      ]);
       setUsers(res.data);
+      setShiftSessions(sessList);
+      setNfcDrafts((prev) => {
+        const next = { ...prev };
+        for (const nu of nfcList) {
+          next[nu.id] = {
+            nfcUid: nu.nfcUid || '',
+            authorityPin: '',
+            hasPin: Boolean(nu.hasAuthorityPin),
+          };
+        }
+        return next;
+      });
     } catch (error) {
       addNotification('Error', 'Failed to load users', 'error');
     } finally {
       setLoading(false);
+    }
+  };
+
+  const handleSaveNfcBadge = async (userId: string) => {
+    const draft = nfcDrafts[userId] || { nfcUid: '', authorityPin: '', hasPin: false };
+    setSavingBadgeId(userId);
+    try {
+      await updateUserNfcBadge(userId, {
+        nfcUid: draft.nfcUid.trim(),
+        authorityPin: draft.authorityPin.trim() || undefined,
+      });
+      addNotification('Success', 'RFID / NFC badge saved for user', 'success');
+      await fetchUsers();
+    } catch (error: any) {
+      addNotification('Error', error?.response?.data?.error || 'Failed to save RFID / NFC badge', 'error');
+    } finally {
+      setSavingBadgeId(null);
     }
   };
 
@@ -126,21 +164,22 @@ export default function UserManagementPage() {
         <table style={{ width: '100%', borderCollapse: 'collapse' }}>
           <thead>
             <tr style={{ background: 'var(--bone-white)', borderBottom: '1px solid var(--border)' }}>
-              <th style={{ padding: '16px 24px', textAlign: 'left', fontSize: 12, fontWeight: 600, color: 'var(--slate)', textTransform: 'uppercase', letterSpacing: '0.05em' }}>Personnel</th>
-              <th style={{ padding: '16px 24px', textAlign: 'left', fontSize: 12, fontWeight: 600, color: 'var(--slate)', textTransform: 'uppercase', letterSpacing: '0.05em' }}>Role</th>
-              <th style={{ padding: '16px 24px', textAlign: 'left', fontSize: 12, fontWeight: 600, color: 'var(--slate)', textTransform: 'uppercase', letterSpacing: '0.05em' }}>Status</th>
-              <th style={{ padding: '16px 24px', textAlign: 'left', fontSize: 12, fontWeight: 600, color: 'var(--slate)', textTransform: 'uppercase', letterSpacing: '0.05em' }}>Signature</th>
-              <th style={{ padding: '16px 24px', textAlign: 'right', fontSize: 12, fontWeight: 600, color: 'var(--slate)', textTransform: 'uppercase', letterSpacing: '0.05em' }}>Permissions</th>
+              <th style={{ padding: '16px 20px', textAlign: 'left', fontSize: 12, fontWeight: 600, color: 'var(--slate)', textTransform: 'uppercase', letterSpacing: '0.05em' }}>Personnel</th>
+              <th style={{ padding: '16px 20px', textAlign: 'left', fontSize: 12, fontWeight: 600, color: 'var(--slate)', textTransform: 'uppercase', letterSpacing: '0.05em' }}>Role</th>
+              <th style={{ padding: '16px 20px', textAlign: 'left', fontSize: 12, fontWeight: 600, color: 'var(--slate)', textTransform: 'uppercase', letterSpacing: '0.05em' }}>RFID / NFC Badge &amp; PIN</th>
+              <th style={{ padding: '16px 20px', textAlign: 'left', fontSize: 12, fontWeight: 600, color: 'var(--slate)', textTransform: 'uppercase', letterSpacing: '0.05em' }}>Status</th>
+              <th style={{ padding: '16px 20px', textAlign: 'left', fontSize: 12, fontWeight: 600, color: 'var(--slate)', textTransform: 'uppercase', letterSpacing: '0.05em' }}>Signature</th>
+              <th style={{ padding: '16px 20px', textAlign: 'right', fontSize: 12, fontWeight: 600, color: 'var(--slate)', textTransform: 'uppercase', letterSpacing: '0.05em' }}>Permissions</th>
             </tr>
           </thead>
           <tbody>
             {loading ? (
               <tr>
-                <td colSpan={5} style={{ padding: 40, textAlign: 'center', color: 'var(--slate)' }}>Loading personnel data...</td>
+                <td colSpan={6} style={{ padding: 40, textAlign: 'center', color: 'var(--slate)' }}>Loading personnel data...</td>
               </tr>
             ) : users.length === 0 ? (
               <tr>
-                <td colSpan={5} style={{ padding: 40, textAlign: 'center', color: 'var(--slate)' }}>No users found.</td>
+                <td colSpan={6} style={{ padding: 40, textAlign: 'center', color: 'var(--slate)' }}>No users found.</td>
               </tr>
             ) : (
               users.map((user) => (
@@ -156,13 +195,61 @@ export default function UserManagementPage() {
                       </div>
                     </div>
                   </td>
-                  <td style={{ padding: '16px 24px' }}>
+                  <td style={{ padding: '16px 20px' }}>
                     <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
                       {user.role === 'ADMIN' && <Shield size={14} color="var(--copper-dark)" />}
                       {user.role === 'SUPERVISOR' && <Settings2 size={14} color="var(--slate)" />}
                       <span style={{ fontSize: 13, fontWeight: 500, color: 'var(--charcoal)' }}>
                         {user.role.replace('_', ' ')}
                       </span>
+                    </div>
+                  </td>
+                  <td style={{ padding: '12px 20px' }}>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                      <Nfc size={14} color="var(--copper-bronze)" style={{ flexShrink: 0 }} />
+                      <input
+                        className="input input-mono"
+                        style={{ minHeight: 30, fontSize: 11, width: 135, padding: '0 8px' }}
+                        placeholder="Tap RFID/NFC..."
+                        value={nfcDrafts[user.id]?.nfcUid ?? ''}
+                        onChange={(e) =>
+                          setNfcDrafts((prev) => ({
+                            ...prev,
+                            [user.id]: {
+                              nfcUid: e.target.value,
+                              authorityPin: prev[user.id]?.authorityPin || '',
+                              hasPin: prev[user.id]?.hasPin || false,
+                            },
+                          }))
+                        }
+                      />
+                      <input
+                        type="password"
+                        className="input input-mono"
+                        style={{ minHeight: 30, fontSize: 11, width: 95, padding: '0 8px' }}
+                        placeholder={nfcDrafts[user.id]?.hasPin ? 'PIN set' : 'PIN'}
+                        value={nfcDrafts[user.id]?.authorityPin ?? ''}
+                        onChange={(e) =>
+                          setNfcDrafts((prev) => ({
+                            ...prev,
+                            [user.id]: {
+                              nfcUid: prev[user.id]?.nfcUid || '',
+                              authorityPin: e.target.value,
+                              hasPin: prev[user.id]?.hasPin || false,
+                            },
+                          }))
+                        }
+                      />
+                      <button
+                        type="button"
+                        className="btn btn-secondary"
+                        disabled={savingBadgeId === user.id}
+                        onClick={() => handleSaveNfcBadge(user.id)}
+                        style={{ minHeight: 30, padding: '0 10px', fontSize: 11, gap: 4 }}
+                        title="Save RFID/NFC Badge & PIN"
+                      >
+                        <Save size={12} /> {savingBadgeId === user.id ? '...' : 'Save'}
+                      </button>
                     </div>
                   </td>
                   <td style={{ padding: '16px 24px' }}>
@@ -324,6 +411,71 @@ export default function UserManagementPage() {
           </div>
         </div>
       )}
+
+      {/* Recent RFID / NFC Shift Tap-In & Tap-Out Log */}
+      <div style={{ marginTop: 28, background: 'white', borderRadius: 12, boxShadow: 'var(--shadow-card)', border: '1px solid var(--border)', overflow: 'hidden' }}>
+        <div style={{ padding: '16px 24px', borderBottom: '1px solid var(--border)', display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 8 }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+            <Clock size={16} color="var(--copper-bronze)" />
+            <h3 style={{ margin: 0, fontSize: 15, fontWeight: 600, color: 'var(--charcoal)' }}>
+              Recent RFID / NFC Shift Log ({shiftSessions.length})
+            </h3>
+          </div>
+          <span style={{ fontSize: 11, color: 'var(--ash)' }}>
+            Tap badge once at station to sign in · Tap same badge again to sign out
+          </span>
+        </div>
+        <div className="table-container">
+          <table>
+            <thead>
+              <tr>
+                <th>Operator</th>
+                <th>Badge UID</th>
+                <th>Shift &amp; Station</th>
+                <th>Tapped In (IST)</th>
+                <th>Tapped Out (IST)</th>
+                <th>Status</th>
+              </tr>
+            </thead>
+            <tbody>
+              {shiftSessions.length === 0 ? (
+                <tr>
+                  <td colSpan={6} style={{ textAlign: 'center', padding: 28, color: 'var(--ash)' }}>
+                    No RFID / NFC shift sessions yet.
+                  </td>
+                </tr>
+              ) : (
+                shiftSessions.slice(0, 20).map((s) => (
+                  <tr key={s.id} style={{ borderBottom: '1px solid var(--silk)' }}>
+                    <td>
+                      <div style={{ fontWeight: 600, fontSize: 13, color: 'var(--charcoal)' }}>{s.operatorName}</div>
+                      <div className="font-mono" style={{ fontSize: 10, color: 'var(--ash)' }}>{s.role}</div>
+                    </td>
+                    <td className="font-mono" style={{ fontSize: 12 }}>{s.nfcUid}</td>
+                    <td>
+                      <div style={{ fontSize: 12, color: 'var(--charcoal)' }}>{s.shiftName}</div>
+                      <div className="font-mono" style={{ fontSize: 10, color: 'var(--ash)' }}>{s.stationName}</div>
+                    </td>
+                    <td className="font-mono" style={{ fontSize: 11, color: 'var(--slate)' }}>
+                      {s.tappedInAt ? new Date(s.tappedInAt).toLocaleString('en-IN', { timeZone: 'Asia/Kolkata' }) : '—'}
+                    </td>
+                    <td className="font-mono" style={{ fontSize: 11, color: 'var(--ash)' }}>
+                      {s.tappedOutAt ? new Date(s.tappedOutAt).toLocaleString('en-IN', { timeZone: 'Asia/Kolkata' }) : '—'}
+                    </td>
+                    <td>
+                      {s.isActive ? (
+                        <span className="badge badge-completed">ACTIVE</span>
+                      ) : (
+                        <span className="badge badge-queued">SIGNED OUT</span>
+                      )}
+                    </td>
+                  </tr>
+                ))
+              )}
+            </tbody>
+          </table>
+        </div>
+      </div>
     </div>
   );
 }

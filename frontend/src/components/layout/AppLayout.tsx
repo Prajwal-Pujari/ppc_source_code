@@ -7,7 +7,7 @@ import { useWebSocket } from '@/websocket/useWebSocket';
 import {
   AlertTriangle,
   BarChart3, FileText, Settings, Bell, Menu, LogOut,
-  ChevronRight, Users, Shield, CheckCircle, CheckCheck, X, ScanBarcode, Target, Cpu, LayoutGrid, Nfc, HardDrive
+  ChevronRight, Users, Shield, CheckCircle, CheckCheck, X, ScanBarcode, Target, Cpu, LayoutGrid, HardDrive
 } from 'lucide-react';
 
 const navSections = [
@@ -30,7 +30,6 @@ const navSections = [
   {
     title: 'System',
     items: [
-      { label: 'RFID / NFC & Shifts', path: '/pqc/vision-shifts', icon: Nfc, roles: ['ADMIN', 'SUPERVISOR'] },
       { label: 'Archive & Backups', path: '/pqc/vision-archive', icon: HardDrive, roles: ['ADMIN', 'SUPERVISOR'] },
       { label: 'Users', path: '/settings/users', icon: Users, roles: ['ADMIN'] },
       { label: 'Settings', path: '/settings', icon: Settings, roles: ['ADMIN'] },

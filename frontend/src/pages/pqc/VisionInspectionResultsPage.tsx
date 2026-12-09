@@ -13,8 +13,8 @@ import {
   RefreshCw,
 } from 'lucide-react';
 import { useUiStore } from '@/store/uiStore';
-import { getVisionSummary, getVisionResults } from '@/api/vision.api';
-import type { VisionSummaryResponse, VisionInspectionRecord } from '@/api/vision.api';
+import { getVisionSummary, getVisionResults, getVisionShifts } from '@/api/vision.api';
+import type { VisionSummaryResponse, VisionInspectionRecord, VisionShiftDto } from '@/api/vision.api';
 
 type ResultsTab = 'inspections' | 'repeat';
 
@@ -51,6 +51,8 @@ export default function VisionInspectionResultsPage() {
 
   const [tab, setTab] = useState<ResultsTab>('inspections');
   const [search, setSearch] = useState('');
+  const [shiftFilter, setShiftFilter] = useState<string>('ALL');
+  const [configuredShifts, setConfiguredShifts] = useState<VisionShiftDto[]>([]);
   const [summary, setSummary] = useState<VisionSummaryResponse | null>(null);
   const [results, setResults] = useState<VisionInspectionRecord[]>([]);
   const [loading, setLoading] = useState(true);
@@ -58,6 +60,7 @@ export default function VisionInspectionResultsPage() {
 
   useEffect(() => {
     setPageTitle('Vision Results');
+    getVisionShifts().then(setConfiguredShifts).catch(() => {});
   }, [setPageTitle]);
 
   const fetchCore = useCallback(async () => {
@@ -86,8 +89,24 @@ export default function VisionInspectionResultsPage() {
     };
   }, [fetchCore]);
 
-  const repeatResults = useMemo(() => results.filter((r) => Boolean(r.isRepeatNc)), [results]);
-  const activeRows = tab === 'repeat' ? repeatResults : results;
+  const shiftOptions = useMemo(() => {
+    const names = new Set<string>();
+    for (const s of configuredShifts) {
+      names.add(`${s.shiftName} (${s.startTime} - ${s.endTime})`);
+    }
+    for (const r of results) {
+      if (r.shiftName) names.add(r.shiftName);
+    }
+    return Array.from(names);
+  }, [configuredShifts, results]);
+
+  const filteredByShift = useMemo(() => {
+    if (shiftFilter === 'ALL') return results;
+    return results.filter((r) => (r.shiftName || '').toLowerCase().includes(shiftFilter.toLowerCase()));
+  }, [results, shiftFilter]);
+
+  const repeatResults = useMemo(() => filteredByShift.filter((r) => Boolean(r.isRepeatNc)), [filteredByShift]);
+  const activeRows = tab === 'repeat' ? repeatResults : filteredByShift;
 
   const handleExport = () => {
     downloadCsv(
@@ -233,15 +252,31 @@ export default function VisionInspectionResultsPage() {
           </button>
         </div>
 
-        <div style={{ position: 'relative', flex: '1 1 240px', maxWidth: 360 }}>
-          <Search size={14} color="var(--ash)" style={{ position: 'absolute', left: 10, top: '50%', transform: 'translateY(-50%)' }} />
-          <input
-            className="input input-mono"
-            style={{ paddingLeft: 32, minHeight: 34, fontSize: 12 }}
-            placeholder="Search Data Matrix, Part ID, Operator..."
-            value={search}
-            onChange={(e) => setSearch(e.target.value)}
-          />
+        <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap', alignItems: 'center', flex: '1 1 320px', justifyContent: 'flex-end' }}>
+          <select
+            className="input"
+            style={{ minHeight: 34, fontSize: 12, width: 200 }}
+            value={shiftFilter}
+            onChange={(e) => setShiftFilter(e.target.value)}
+          >
+            <option value="ALL">All Shifts</option>
+            {shiftOptions.map((s) => (
+              <option key={s} value={s}>
+                {s}
+              </option>
+            ))}
+          </select>
+
+          <div style={{ position: 'relative', flex: '1 1 200px', maxWidth: 300 }}>
+            <Search size={14} color="var(--ash)" style={{ position: 'absolute', left: 10, top: '50%', transform: 'translateY(-50%)' }} />
+            <input
+              className="input input-mono"
+              style={{ paddingLeft: 32, minHeight: 34, fontSize: 12 }}
+              placeholder="Search Data Matrix, Part ID, Operator..."
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+            />
+          </div>
         </div>
       </div>
 
