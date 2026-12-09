@@ -5,7 +5,7 @@ import type { VisionNfcShiftSession } from '@/api/vision.api';
 import { useAuthStore } from '@/store/authStore';
 import { useNotificationStore } from '@/store/notificationStore';
 import type { User } from '@/types/domain.types';
-import { Plus, Shield, User as UserIcon, Settings2, RefreshCw, PenTool, Upload, Check, X, Nfc, Save, Clock } from 'lucide-react';
+import { Plus, Shield, User as UserIcon, Settings2, RefreshCw, PenTool, Upload, Check, X, Nfc, Save, Clock, Eye, EyeOff } from 'lucide-react';
 import UserCreateForm from './components/UserCreateForm';
 
 export default function UserManagementPage() {
@@ -16,6 +16,7 @@ export default function UserManagementPage() {
   const [signInput, setSignInput] = useState('');
   const [savingSign, setSavingSign] = useState(false);
   const [nfcDrafts, setNfcDrafts] = useState<Record<string, { nfcUid: string; authorityPin: string; hasPin: boolean }>>({});
+  const [visiblePins, setVisiblePins] = useState<Record<string, boolean>>({});
   const [savingBadgeId, setSavingBadgeId] = useState<string | null>(null);
   const [shiftSessions, setShiftSessions] = useState<VisionNfcShiftSession[]>([]);
   const fileInputRef = useRef<HTMLInputElement>(null);
@@ -37,7 +38,7 @@ export default function UserManagementPage() {
         for (const nu of nfcList) {
           next[nu.id] = {
             nfcUid: nu.nfcUid || '',
-            authorityPin: '',
+            authorityPin: nu.authorityPin || '',
             hasPin: Boolean(nu.hasAuthorityPin),
           };
         }
@@ -223,23 +224,63 @@ export default function UserManagementPage() {
                           }))
                         }
                       />
-                      <input
-                        type="password"
-                        className="input input-mono"
-                        style={{ minHeight: 30, fontSize: 11, width: 95, padding: '0 8px' }}
-                        placeholder={nfcDrafts[user.id]?.hasPin ? 'PIN set' : 'PIN'}
-                        value={nfcDrafts[user.id]?.authorityPin ?? ''}
-                        onChange={(e) =>
-                          setNfcDrafts((prev) => ({
-                            ...prev,
-                            [user.id]: {
-                              nfcUid: prev[user.id]?.nfcUid || '',
-                              authorityPin: e.target.value,
-                              hasPin: prev[user.id]?.hasPin || false,
-                            },
-                          }))
-                        }
-                      />
+                      <div style={{ position: 'relative', display: 'inline-flex', alignItems: 'center' }}>
+                        <input
+                          type={visiblePins[user.id] ? 'text' : 'password'}
+                          className="input input-mono"
+                          style={{
+                            minHeight: 30,
+                            fontSize: 11,
+                            width: 110,
+                            padding: '0 26px 0 8px',
+                            borderColor: nfcDrafts[user.id]?.hasPin ? '#10B981' : undefined,
+                          }}
+                          placeholder={nfcDrafts[user.id]?.hasPin ? 'PIN saved' : 'Set PIN'}
+                          value={nfcDrafts[user.id]?.authorityPin ?? ''}
+                          onChange={(e) =>
+                            setNfcDrafts((prev) => ({
+                              ...prev,
+                              [user.id]: {
+                                nfcUid: prev[user.id]?.nfcUid || '',
+                                authorityPin: e.target.value,
+                                hasPin: prev[user.id]?.hasPin || false,
+                              },
+                            }))
+                          }
+                        />
+                        <button
+                          type="button"
+                          onClick={() => setVisiblePins((prev) => ({ ...prev, [user.id]: !prev[user.id] }))}
+                          title={visiblePins[user.id] ? 'Hide PIN' : 'Show PIN'}
+                          style={{
+                            position: 'absolute',
+                            right: 5,
+                            background: 'none',
+                            border: 'none',
+                            cursor: 'pointer',
+                            color: 'var(--ash)',
+                            padding: 2,
+                            display: 'flex',
+                          }}
+                        >
+                          {visiblePins[user.id] ? <EyeOff size={12} /> : <Eye size={12} />}
+                        </button>
+                      </div>
+                      {nfcDrafts[user.id]?.hasPin && (
+                        <span
+                          style={{
+                            fontSize: 10,
+                            fontWeight: 700,
+                            color: '#065F46',
+                            background: '#ECFDF5',
+                            border: '1px solid #A7F3D0',
+                            borderRadius: 999,
+                            padding: '2px 7px',
+                          }}
+                        >
+                          PIN SET
+                        </span>
+                      )}
                       <button
                         type="button"
                         className="btn btn-secondary"

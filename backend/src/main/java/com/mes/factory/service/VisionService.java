@@ -182,6 +182,7 @@ public class VisionService {
             m.put("department", u.getDepartment());
             m.put("isActive", u.getIsActive());
             m.put("nfcUid", u.getNfcUid());
+            m.put("authorityPin", u.getAuthorityPin() != null ? u.getAuthorityPin() : "");
             m.put("hasAuthorityPin", u.getAuthorityPin() != null && !u.getAuthorityPin().isBlank());
             return m;
         }).collect(Collectors.toList());
@@ -220,6 +221,7 @@ public class VisionService {
         out.put("employeeCode", saved.getEmployeeCode());
         out.put("role", saved.getRole().name());
         out.put("nfcUid", saved.getNfcUid());
+        out.put("authorityPin", saved.getAuthorityPin() != null ? saved.getAuthorityPin() : "");
         out.put("hasAuthorityPin", saved.getAuthorityPin() != null && !saved.getAuthorityPin().isBlank());
         return out;
     }

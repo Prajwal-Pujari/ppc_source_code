@@ -202,6 +202,7 @@ export interface VisionNfcUser {
   department?: string;
   isActive: boolean;
   nfcUid?: string | null;
+  authorityPin?: string | null;
   hasAuthorityPin: boolean;
 }
 
