@@ -221,31 +221,31 @@ export default function LoginPage() {
               <Nfc size={14} /> Tap RFID / NFC Card to Start Shift
             </label>
 
-            {/* 3D Isometric Animated RFID Reader + Floating Employee Card */}
+            {/* 3D Isometric Animated RFID Reader + Hand Holding Employee Card */}
             <div style={{ display: 'flex', justifyContent: 'center', marginBottom: 10 }}>
               <svg
-                width="240"
-                height="128"
-                viewBox="0 0 240 128"
+                width="260"
+                height="138"
+                viewBox="0 0 260 138"
                 fill="none"
                 xmlns="http://www.w3.org/2000/svg"
-                aria-label="3D RFID card tapping reader"
+                aria-label="Hand tapping 3D RFID card on reader"
               >
                 <defs>
-                  <linearGradient id="readerTop" x1="40" y1="62" x2="180" y2="108" gradientUnits="userSpaceOnUse">
+                  <linearGradient id="readerTop" x1="40" y1="68" x2="180" y2="114" gradientUnits="userSpaceOnUse">
                     <stop offset="0%" stopColor="#35312D" />
                     <stop offset="55%" stopColor="#1E1C1A" />
                     <stop offset="100%" stopColor="#12110F" />
                   </linearGradient>
-                  <linearGradient id="readerSideL" x1="40" y1="88" x2="120" y2="118" gradientUnits="userSpaceOnUse">
+                  <linearGradient id="readerSideL" x1="40" y1="94" x2="120" y2="124" gradientUnits="userSpaceOnUse">
                     <stop offset="0%" stopColor="#262320" />
                     <stop offset="100%" stopColor="#0E0D0C" />
                   </linearGradient>
-                  <linearGradient id="readerSideR" x1="120" y1="90" x2="195" y2="115" gradientUnits="userSpaceOnUse">
+                  <linearGradient id="readerSideR" x1="120" y1="96" x2="195" y2="121" gradientUnits="userSpaceOnUse">
                     <stop offset="0%" stopColor="#171513" />
                     <stop offset="100%" stopColor="#0A0908" />
                   </linearGradient>
-                  <linearGradient id="cardFace" x1="65" y1="18" x2="178" y2="70" gradientUnits="userSpaceOnUse">
+                  <linearGradient id="cardFace" x1="65" y1="24" x2="178" y2="76" gradientUnits="userSpaceOnUse">
                     <stop offset="0%" stopColor="#FFFFFF" />
                     <stop offset="60%" stopColor="#F5F0E6" />
                     <stop offset="100%" stopColor="#E6DCCB" />
@@ -254,6 +254,19 @@ export default function LoginPage() {
                     <stop offset="0%" stopColor="#F2D48F" />
                     <stop offset="50%" stopColor="#C89F46" />
                     <stop offset="100%" stopColor="#8B6914" />
+                  </linearGradient>
+                  <linearGradient id="skinTone" x1="145" y1="18" x2="225" y2="70" gradientUnits="userSpaceOnUse">
+                    <stop offset="0%" stopColor="#E7B792" />
+                    <stop offset="60%" stopColor="#D69F76" />
+                    <stop offset="100%" stopColor="#BA8159" />
+                  </linearGradient>
+                  <linearGradient id="skinShadow" x1="140" y1="30" x2="215" y2="75" gradientUnits="userSpaceOnUse">
+                    <stop offset="0%" stopColor="#C98F67" />
+                    <stop offset="100%" stopColor="#9E6A46" />
+                  </linearGradient>
+                  <linearGradient id="sleeveGrad" x1="195" y1="12" x2="255" y2="55" gradientUnits="userSpaceOnUse">
+                    <stop offset="0%" stopColor="#2F2B27" />
+                    <stop offset="100%" stopColor="#171513" />
                   </linearGradient>
                   <filter id="softGlow" x="-40%" y="-40%" width="180%" height="180%">
                     <feGaussianBlur stdDeviation="2.5" result="blur" />
@@ -265,17 +278,17 @@ export default function LoginPage() {
                 </defs>
 
                 {/* Floor ambient shadow under reader */}
-                <ellipse cx="118" cy="112" rx="76" ry="11" fill="#1C1A18" opacity="0.14" />
+                <ellipse cx="114" cy="118" rx="76" ry="11" fill="#1C1A18" opacity="0.14" />
 
-                {/* 3D USB Cable coming out back-right */}
+                {/* 3D USB Cable coming out back-left */}
                 <path
-                  d="M174 79 C194 74, 204 82, 224 76"
+                  d="M44 82 C26 78, 18 86, 6 82"
                   stroke="#5E5851"
                   strokeWidth="3.2"
                   strokeLinecap="round"
                 />
                 <path
-                  d="M174 78.2 C194 73.2, 204 81.2, 224 75.2"
+                  d="M44 81.2 C26 77.2, 18 85.2, 6 81.2"
                   stroke="#9C948A"
                   strokeWidth="0.9"
                   strokeLinecap="round"
@@ -283,19 +296,19 @@ export default function LoginPage() {
                 />
 
                 {/* 3D Extruded Isometric Reader Body (Left & Right vertical walls) */}
-                <path d="M44 85 L118 112 L118 100 L44 74 Z" fill="url(#readerSideL)" />
-                <path d="M118 112 L192 85 L192 74 L118 100 Z" fill="url(#readerSideR)" />
+                <path d="M40 91 L114 118 L114 106 L40 80 Z" fill="url(#readerSideL)" />
+                <path d="M114 118 L188 91 L188 80 L114 106 Z" fill="url(#readerSideR)" />
 
                 {/* 3D Top Beveled Face of Reader */}
                 <path
-                  d="M118 52 L192 74 L118 100 L44 74 Z"
+                  d="M114 58 L188 80 L114 106 L40 80 Z"
                   fill="url(#readerTop)"
                   stroke="#4A443E"
                   strokeWidth="1"
                 />
                 {/* Recessed Sensor Pad */}
                 <path
-                  d="M118 59 L174 75.5 L118 93.5 L62 75.5 Z"
+                  d="M114 65 L170 81.5 L114 99.5 L58 81.5 Z"
                   fill="#181614"
                   stroke="#3A3530"
                   strokeWidth="0.9"
@@ -303,40 +316,74 @@ export default function LoginPage() {
 
                 {/* 3D Isometric Pulsing RF Rings on Sensor Surface */}
                 <g className="rfid-wave-anim">
-                  <ellipse cx="118" cy="76" rx="28" ry="10" stroke="#D4B06A" strokeWidth="1.4" strokeDasharray="4 3" />
-                  <ellipse cx="118" cy="76" rx="44" ry="15" stroke="#8B6914" strokeWidth="1.2" opacity="0.75" />
+                  <ellipse cx="114" cy="82" rx="28" ry="10" stroke="#D4B06A" strokeWidth="1.4" strokeDasharray="4 3" />
+                  <ellipse cx="114" cy="82" rx="44" ry="15" stroke="#8B6914" strokeWidth="1.2" opacity="0.75" />
                 </g>
 
                 {/* Contactless Waves Symbol on Pad */}
-                <path d="M111 76 C114 73.5, 122 73.5, 125 76" stroke="#D4B06A" strokeWidth="1.3" strokeLinecap="round" opacity="0.7" />
-                <path d="M107 78.5 C112 75, 124 75, 129 78.5" stroke="#D4B06A" strokeWidth="1.1" strokeLinecap="round" opacity="0.45" />
+                <path d="M107 82 C110 79.5, 118 79.5, 121 82" stroke="#D4B06A" strokeWidth="1.3" strokeLinecap="round" opacity="0.7" />
+                <path d="M103 84.5 C108 81, 120 81, 125 84.5" stroke="#D4B06A" strokeWidth="1.1" strokeLinecap="round" opacity="0.45" />
 
                 {/* Glowing 3D Status LED on Front Bevel */}
-                <ellipse className="rfid-led-anim" cx="152" cy="84" rx="3.4" ry="1.8" fill="#8C857D" filter="url(#softGlow)" />
+                <ellipse className="rfid-led-anim" cx="148" cy="90" rx="3.4" ry="1.8" fill="#8C857D" filter="url(#softGlow)" />
 
-                {/* Dynamic Cast Shadow of Floating Card on Reader Pad */}
-                <ellipse className="rfid-shadow-3d" cx="118" cy="77" rx="36" ry="11" fill="#000000" />
+                {/* Dynamic Cast Shadow of Floating Card + Hand on Reader Pad */}
+                <ellipse className="rfid-shadow-3d" cx="116" cy="83" rx="38" ry="12" fill="#000000" />
 
-                {/* 3D Floating & Tapping Isometric Employee RFID Card */}
+                {/* 3D Floating & Tapping Hand Holding Isometric Employee RFID Card */}
                 <g className="rfid-card-3d">
+                  {/* Supporting fingers curled underneath the right edge of the card */}
+                  <path
+                    d="M148 56 C154 61, 165 61, 174 58 C184 55, 193 48, 200 41 L194 31 L148 48 Z"
+                    fill="url(#skinShadow)"
+                  />
+
                   {/* Card 3D Edge Thickness */}
-                  <path d="M72 45 L126 64 L172 47 L172 44 L126 61 L72 42 Z" fill="#B79348" />
+                  <path d="M68 51 L122 70 L168 53 L168 50 L122 67 L68 48 Z" fill="#B79348" />
                   {/* Card Top Surface */}
                   <path
-                    d="M118 25 L172 44 L126 61 L72 42 Z"
+                    d="M114 31 L168 50 L122 67 L68 48 Z"
                     fill="url(#cardFace)"
                     stroke="#8B6914"
                     strokeWidth="1.3"
                   />
                   {/* Metallic Copper Header Band on Card */}
-                  <path d="M118 25 L172 44 L163 47.5 L109 28.5 Z" fill="#8B6914" />
+                  <path d="M114 31 L168 50 L159 53.5 L105 34.5 Z" fill="#8B6914" />
                   {/* Metallic Gold Smart Chip */}
-                  <path d="M97 38 L109 42.2 L101 45.5 L89 41.3 Z" fill="url(#goldChip)" stroke="#8B6914" strokeWidth="0.7" />
+                  <path d="M93 44 L105 48.2 L97 51.5 L85 47.3 Z" fill="url(#goldChip)" stroke="#8B6914" strokeWidth="0.7" />
                   {/* Embossed Text Lines in Isometric Perspective */}
-                  <path d="M116 40 L147 50.8" stroke="#1C1A18" strokeWidth="2.4" strokeLinecap="round" opacity="0.78" />
-                  <path d="M110 44 L134 52.4" stroke="#8C857D" strokeWidth="1.8" strokeLinecap="round" opacity="0.7" />
+                  <path d="M112 46 L141 56" stroke="#1C1A18" strokeWidth="2.4" strokeLinecap="round" opacity="0.78" />
+                  <path d="M106 50 L130 58.4" stroke="#8C857D" strokeWidth="1.8" strokeLinecap="round" opacity="0.7" />
                   {/* Specular Gloss Highlight */}
-                  <path d="M104 30 L132 39.5 L124 42.5 L96 33 Z" fill="#FFFFFF" opacity="0.32" />
+                  <path d="M100 36 L128 45.5 L120 48.5 L92 39 Z" fill="#FFFFFF" opacity="0.32" />
+
+                  {/* Hand Palm, Wrist & Thumb gripping top-right of the card */}
+                  <path
+                    d="M150 40 C158 35, 169 32, 180 30 L210 20 L220 44 L192 52 C180 56, 169 57, 159 54 C153 52, 149 48, 148 44 C147.5 42, 148.5 41, 150 40 Z"
+                    fill="url(#skinTone)"
+                    stroke="#A7704B"
+                    strokeWidth="0.9"
+                  />
+                  {/* Thumb resting neatly on the card face */}
+                  <path
+                    d="M167 36 C158 38, 146 41, 139 44.5 C135.5 46.2, 135 49.5, 138 51.2 C141.5 53, 150 51.5, 158 48.5 C164 46.2, 169 44, 173 41"
+                    fill="url(#skinTone)"
+                    stroke="#A7704B"
+                    strokeWidth="0.9"
+                    strokeLinecap="round"
+                  />
+                  {/* Subtle thumbnail highlight */}
+                  <ellipse cx="141.5" cy="47.2" rx="3.4" ry="2" transform="rotate(-18 141.5 47.2)" fill="#F5D3B8" opacity="0.7" />
+
+                  {/* Smart Industrial Uniform Cuff / Sleeve */}
+                  <path
+                    d="M202 18 L244 6 L254 34 L213 48 Z"
+                    fill="url(#sleeveGrad)"
+                    stroke="#4A443E"
+                    strokeWidth="1"
+                  />
+                  {/* Copper Cuff Piping */}
+                  <path d="M202 18 L213 48" stroke="#D4B06A" strokeWidth="2.4" strokeLinecap="round" />
                 </g>
               </svg>
             </div>
