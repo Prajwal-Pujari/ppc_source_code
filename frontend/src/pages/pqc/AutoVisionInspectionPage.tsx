@@ -1066,14 +1066,17 @@ export default function AutoVisionInspectionPage() {
                 <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(170px, 1fr))', gap: 10 }}>
                   <div>
                     <label style={{ display: 'block', fontSize: 11, fontWeight: 500, color: 'var(--slate)', marginBottom: 4 }}>
-                      Supervisor RFID / NFC Badge Tap (1-Tap Instant Clear)
+                      Supervisor / Admin RFID Badge Tap
                     </label>
                     <input
                       autoFocus
                       className="input input-mono"
-                      placeholder="Tap Supervisor RFID/NFC..."
+                      placeholder="Tap Admin / Supervisor RFID..."
                       value={clearNfcUid}
                       onChange={(e) => setClearNfcUid(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter') e.preventDefault();
+                      }}
                       style={{ minHeight: 38 }}
                     />
                   </div>
@@ -1106,9 +1109,10 @@ export default function AutoVisionInspectionPage() {
                 <div style={{ display: 'flex', gap: 10, alignItems: 'center', flexWrap: 'wrap' }}>
                   <input
                     className="input"
-                    placeholder="Optional corrective action / supervisor remarks..."
+                    placeholder="Reason / corrective action remarks (required for audit trail)..."
                     value={clearRemarks}
                     onChange={(e) => setClearRemarks(e.target.value)}
+                    required
                     style={{ flex: 1, minHeight: 38, minWidth: 240 }}
                   />
                   <button

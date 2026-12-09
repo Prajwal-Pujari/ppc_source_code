@@ -11,8 +11,8 @@ import {
   X,
 } from 'lucide-react';
 import { useUiStore } from '@/store/uiStore';
-import { getVisionNcs, clearVisionNc } from '@/api/vision.api';
-import type { VisionNcEscalation } from '@/api/vision.api';
+import { getVisionNcs, clearVisionNc, getNfcUsers } from '@/api/vision.api';
+import type { VisionNcEscalation, VisionNfcUser } from '@/api/vision.api';
 
 function formatIst(ts?: string | null) {
   if (!ts) return '—';
@@ -102,10 +102,24 @@ export default function NcRecordsPage() {
   const [clearRemarks, setClearRemarks] = useState('');
   const [clearError, setClearError] = useState<string | null>(null);
   const [submittingClear, setSubmittingClear] = useState(false);
+  const [nfcUsers, setNfcUsers] = useState<VisionNfcUser[]>([]);
 
   useEffect(() => {
     setPageTitle('NC Records');
+    getNfcUsers().then(setNfcUsers).catch(() => {});
   }, [setPageTitle]);
+
+  const matchedAuthority = useMemo(() => {
+    const uid = clearNfcUid.trim().toUpperCase();
+    if (!uid) return null;
+    return (
+      nfcUsers.find(
+        (u) =>
+          (u.nfcUid && u.nfcUid.toUpperCase() === uid) ||
+          (u.employeeCode && u.employeeCode.toUpperCase() === uid)
+      ) || null
+    );
+  }, [clearNfcUid, nfcUsers]);
 
   const fetchNcs = useCallback(async () => {
     try {
@@ -155,16 +169,21 @@ export default function NcRecordsPage() {
     });
   }, [records, statusFilter, search]);
 
-  const clearNcNow = useCallback(async (overrideNfcUid?: string) => {
+  const handleClearSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
     if (!clearingTarget) return;
+    if (!clearRemarks.trim()) {
+      setClearError('Please enter the reason / corrective action remarks before clearing.');
+      return;
+    }
     setSubmittingClear(true);
     setClearError(null);
     try {
       await clearVisionNc(clearingTarget.id, {
-        nfcUid: (overrideNfcUid ?? clearNfcUid).trim() || undefined,
+        nfcUid: clearNfcUid.trim() || undefined,
         authorityPin: clearPin.trim() || undefined,
         disposition: clearDisposition,
-        remarks: clearRemarks.trim() || 'Cleared via Higher-Authority RFID/NFC Badge',
+        remarks: clearRemarks.trim(),
       });
       setClearingTarget(null);
       setClearNfcUid('');
@@ -172,18 +191,15 @@ export default function NcRecordsPage() {
       setClearRemarks('');
       await fetchNcs();
     } catch (err: any) {
-      setClearError(err?.response?.data?.error || 'Authorization rejected. Check RFID badge or Master Key.');
+      setClearError(err?.response?.data?.error || 'Authorization rejected. Check RFID badge or PIN.');
     } finally {
       setSubmittingClear(false);
     }
-  }, [clearingTarget, clearNfcUid, clearPin, clearDisposition, clearRemarks, fetchNcs]);
-
-  const handleClearSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
-    await clearNcNow();
   };
 
-  // Global 1-Tap RFID listener while Clear NC Modal is open
+  // Global USB RFID tap capture while Clear NC Modal is open:
+  // Captures the badge UID and displays the Administrator/Supervisor details WITHOUT prematurely submitting
+  // so the authority can pick Disposition, enter PIN/Reason, and click Clear.
   useEffect(() => {
     if (!clearingTarget) return;
     let buf = '';
@@ -198,7 +214,7 @@ export default function NcRecordsPage() {
           e.preventDefault();
           e.stopPropagation();
           setClearNfcUid(uid);
-          clearNcNow(uid);
+          setClearError(null);
         }
         return;
       }
@@ -209,7 +225,7 @@ export default function NcRecordsPage() {
     };
     window.addEventListener('keydown', onKey, true);
     return () => window.removeEventListener('keydown', onKey, true);
-  }, [clearingTarget, clearNcNow]);
+  }, [clearingTarget]);
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 20 }}>
@@ -520,15 +536,36 @@ export default function NcRecordsPage() {
             <form onSubmit={handleClearSubmit} style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
               <div>
                 <label style={{ display: 'block', fontSize: 11, color: 'var(--slate)', marginBottom: 4 }}>
-                  Supervisor RFID / NFC Badge Tap (1-Tap Instant Clear)
+                  Supervisor / Admin RFID Badge Tap
                 </label>
                 <input
                   autoFocus
                   className="input input-mono"
-                  placeholder="Tap Supervisor RFID/NFC badge..."
+                  placeholder="Tap Admin / Supervisor RFID card..."
                   value={clearNfcUid}
                   onChange={(e) => setClearNfcUid(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') e.preventDefault();
+                  }}
                 />
+                {clearNfcUid.trim() && (
+                  <div
+                    style={{
+                      marginTop: 6,
+                      padding: '8px 10px',
+                      borderRadius: 8,
+                      fontSize: 11,
+                      background: matchedAuthority ? '#ECFDF5' : '#FFFBEB',
+                      border: `1px solid ${matchedAuthority ? '#A7F3D0' : '#FDE68A'}`,
+                      color: matchedAuthority ? '#065F46' : '#92400E',
+                      fontWeight: 600,
+                    }}
+                  >
+                    {matchedAuthority
+                      ? `Identified: ${matchedAuthority.fullName} (${matchedAuthority.role}) · Badge ${clearNfcUid.trim()}`
+                      : `Card ${clearNfcUid.trim()} tapped (not linked to an Admin/Supervisor in Users yet)`}
+                  </div>
+                )}
               </div>
               <div>
                 <label style={{ display: 'block', fontSize: 11, color: 'var(--slate)', marginBottom: 4 }}>
@@ -555,12 +592,13 @@ export default function NcRecordsPage() {
               </div>
               <div>
                 <label style={{ display: 'block', fontSize: 11, color: 'var(--slate)', marginBottom: 4 }}>
-                  Clearance Remarks (Optional)
+                  Reason / Clearance Remarks *
                 </label>
                 <textarea
                   className="input"
                   rows={3}
-                  placeholder="Optional containment / corrective action remarks..."
+                  required
+                  placeholder="Enter reason / corrective action before clearing..."
                   value={clearRemarks}
                   onChange={(e) => setClearRemarks(e.target.value)}
                   style={{ padding: 10 }}
