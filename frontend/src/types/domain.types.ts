@@ -10,13 +10,20 @@ export interface User {
   id: string;
   fullName: string;
   username: string;
+  email?: string | null;
+  employeeCode?: string | null;
+  nfcUid?: string | null;
   role: UserRole;
   isActive: boolean;
   canManageUsers: boolean;
   isCalibrationWorker?: boolean;
-  department?: string;
-  phone?: string;
-  signatureUrl?: string;
+  isSuperAdmin?: boolean;
+  effectiveSuperAdmin?: boolean;
+  allowedSidebarPaths?: string | null;
+  allowedSidebarPathList?: string[] | null;
+  department?: string | null;
+  phone?: string | null;
+  signatureUrl?: string | null;
 }
 
 export interface PurchaseOrder {

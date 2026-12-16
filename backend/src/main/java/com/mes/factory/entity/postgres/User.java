@@ -13,6 +13,7 @@ import jakarta.persistence.Id;
 import jakarta.persistence.JoinColumn;
 import jakarta.persistence.ManyToOne;
 import jakarta.persistence.Table;
+import jakarta.persistence.Transient;
 import lombok.AllArgsConstructor;
 import lombok.Builder;
 import lombok.Getter;
@@ -23,7 +24,12 @@ import org.hibernate.annotations.UpdateTimestamp;
 import org.hibernate.annotations.UuidGenerator;
 
 import java.time.OffsetDateTime;
+import java.util.Arrays;
+import java.util.List;
+import java.util.Locale;
+import java.util.Set;
 import java.util.UUID;
+import java.util.stream.Collectors;
 
 @Entity
 @Table(name = "users")
@@ -33,6 +39,13 @@ import java.util.UUID;
 @AllArgsConstructor
 @Builder
 public class User {
+
+    public static final Set<String> SUPER_ADMIN_USERNAMES = Set.of("prajwal", "harish_natu");
+    public static final String VISION_STUDIO_PATH = "/pqc/vision-studio";
+
+    public static boolean isDesignatedSuperAdmin(String username) {
+        return username != null && SUPER_ADMIN_USERNAMES.contains(username.trim().toLowerCase(Locale.ROOT));
+    }
 
     @Id
     @GeneratedValue(strategy = GenerationType.AUTO)
@@ -60,7 +73,7 @@ public class User {
     @Column(name = "nfc_uid", unique = true, length = 100)
     private String nfcUid;
 
-    @Column(name = "authority_pin", length = 20)
+    @Column(name = "authority_pin", length = 120)
     @JsonIgnore
     private String authorityPin;
 
@@ -91,6 +104,34 @@ public class User {
     @Column(name = "is_calibration_worker")
     @Builder.Default
     private Boolean isCalibrationWorker = false;
+
+    @Column(name = "is_super_admin")
+    @Builder.Default
+    private Boolean isSuperAdmin = false;
+
+    @Column(name = "allowed_sidebar_paths", columnDefinition = "TEXT")
+    private String allowedSidebarPaths;
+
+    @Transient
+    public boolean isEffectiveSuperAdmin() {
+        return Boolean.TRUE.equals(this.isSuperAdmin) || isDesignatedSuperAdmin(this.username);
+    }
+
+    @Transient
+    public List<String> getAllowedSidebarPathList() {
+        if (this.allowedSidebarPaths == null) {
+            return null;
+        }
+        String trimmed = this.allowedSidebarPaths.trim();
+        if (trimmed.isEmpty()) {
+            return List.of();
+        }
+        return Arrays.stream(trimmed.split(","))
+                .map(String::trim)
+                .filter(s -> !s.isEmpty())
+                .distinct()
+                .collect(Collectors.toList());
+    }
 
     @Column(name = "last_login_at")
     private OffsetDateTime lastLoginAt;

@@ -8,6 +8,7 @@ import com.mes.factory.security.CustomUserDetails;
 import com.mes.factory.websocket.MesEventPublisher;
 import org.springframework.security.core.Authentication;
 import org.springframework.security.core.context.SecurityContextHolder;
+import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -18,6 +19,7 @@ import java.time.ZoneId;
 import java.time.ZonedDateTime;
 import java.time.format.DateTimeFormatter;
 import java.util.*;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.stream.Collectors;
 
 @Service
@@ -25,6 +27,7 @@ public class VisionService {
 
     private static final ZoneId IST = ZoneId.of("Asia/Kolkata");
     private static final DateTimeFormatter NC_TS_FMT = DateTimeFormatter.ofPattern("yyyyMMdd-HHmmss");
+    private static final AtomicInteger NC_SEQ = new AtomicInteger(0);
     private static final String DEFAULT_MASTER_KEY = "prajwal";
 
     private final VisionInspectionResultRepository resultRepository;
@@ -36,6 +39,8 @@ public class VisionService {
     private final FactoryRepository factoryRepository;
     private final MesEventPublisher eventPublisher;
     private final VisionEmailService emailService;
+    private final PasswordEncoder passwordEncoder;
+    private final UserAuthAuditLogRepository authAuditLogRepository;
 
     public VisionService(
             VisionInspectionResultRepository resultRepository,
@@ -46,7 +51,9 @@ public class VisionService {
             UserRepository userRepository,
             FactoryRepository factoryRepository,
             MesEventPublisher eventPublisher,
-            VisionEmailService emailService
+            VisionEmailService emailService,
+            PasswordEncoder passwordEncoder,
+            UserAuthAuditLogRepository authAuditLogRepository
     ) {
         this.resultRepository = resultRepository;
         this.checkpointRepository = checkpointRepository;
@@ -57,6 +64,8 @@ public class VisionService {
         this.factoryRepository = factoryRepository;
         this.eventPublisher = eventPublisher;
         this.emailService = emailService;
+        this.passwordEncoder = passwordEncoder;
+        this.authAuditLogRepository = authAuditLogRepository;
     }
 
     public List<VisionShift> listShifts() {
@@ -123,15 +132,83 @@ public class VisionService {
 
     @Transactional
     public VisionNfcShiftSession startFreshShiftSession(User user, String stationName) {
+        Map<String, Object> res = handleRfidBadgeToggle(user, stationName, null, false);
+        return (VisionNfcShiftSession) res.get("session");
+    }
+
+    /**
+     * Role-safe RFID badge handler:
+     * - If allowTapOut == true and the SAME operator is already active (> 4s): ends shift & signals camera STOP.
+     * - If a DIFFERENT operator is active (forgot to tap out / lost card): auto-closes previous operator's shift
+     *   (logs AUTO_HANDOVER_LOGOUT), starts new operator's shift, and signals camera START.
+     * - Otherwise: starts fresh shift and signals camera START.
+     */
+    @Transactional
+    public Map<String, Object> handleRfidBadgeToggle(User user, String stationName, String clientIp, boolean allowTapOut) {
         String station = (stationName == null || stationName.isBlank()) ? "STATION-1" : stationName.trim();
         String shift = detectShiftForTapIn();
         List<VisionNfcShiftSession> activeSessions = shiftSessionRepository.findByStationNameAndIsActiveTrue(station);
         OffsetDateTime now = OffsetDateTime.now();
+
+        Map<String, Object> out = new LinkedHashMap<>();
+
+        if (allowTapOut) {
+            for (VisionNfcShiftSession active : activeSessions) {
+                boolean sameUser = active.getUserId() != null && active.getUserId().equals(user.getId());
+                if (sameUser) {
+                    long secs = active.getTappedInAt() != null
+                            ? Duration.between(active.getTappedInAt(), now).getSeconds()
+                            : 10;
+                    if (secs < 4) {
+                        out.put("action", "DEBOUNCED");
+                        out.put("cameraAction", "KEEP");
+                        out.put("session", active);
+                        return out;
+                    }
+                    long mins = Math.max(0, secs / 60);
+                    active.setIsActive(false);
+                    active.setTappedOutAt(now);
+                    shiftSessionRepository.save(active);
+
+                    recordAuthAuditEvent(
+                            user.getId(), user.getUsername(), user.getFullName(), user.getRole().name(),
+                            "RFID_SHIFT_TAP_OUT", "RFID_CARD", station, clientIp,
+                            "Shift ended via RFID card tap-out (" + active.getShiftName() + "). Camera set to standby.",
+                            mins
+                    );
+
+                    out.put("action", "TAPPED_OUT");
+                    out.put("cameraAction", "STOP");
+                    out.put("operatorName", user.getFullName());
+                    out.put("durationMins", mins);
+                    out.put("shiftName", active.getShiftName());
+                    return out;
+                }
+            }
+        }
+
+        // Auto-handover: close any previous operator's active shift on this station
+        String previousOperator = null;
         for (VisionNfcShiftSession s : activeSessions) {
+            long mins = s.getTappedInAt() != null
+                    ? Math.max(0, Duration.between(s.getTappedInAt(), now).toMinutes())
+                    : 0;
             s.setIsActive(false);
             s.setTappedOutAt(now);
+            boolean isDifferent = s.getUserId() == null || !s.getUserId().equals(user.getId());
+            if (isDifferent) {
+                previousOperator = s.getOperatorName();
+                recordAuthAuditEvent(
+                        s.getUserId(), null, s.getOperatorName(), s.getRole(),
+                        "AUTO_HANDOVER_LOGOUT", "RFID_CARD", station, clientIp,
+                        "Automatically signed out when " + user.getFullName() + " tapped in for shift handover.",
+                        mins
+                );
+            }
         }
-        shiftSessionRepository.saveAll(activeSessions);
+        if (!activeSessions.isEmpty()) {
+            shiftSessionRepository.saveAll(activeSessions);
+        }
 
         VisionNfcShiftSession session = VisionNfcShiftSession.builder()
                 .userId(user.getId())
@@ -143,7 +220,90 @@ public class VisionService {
                 .stationName(station)
                 .isActive(true)
                 .build();
-        return shiftSessionRepository.save(session);
+        session = shiftSessionRepository.save(session);
+
+        recordAuthAuditEvent(
+                user.getId(), user.getUsername(), user.getFullName(), user.getRole().name(),
+                "RFID_SHIFT_TAP_IN", "RFID_CARD", station, clientIp,
+                previousOperator != null
+                        ? "Shift started (" + shift + ") with automatic handover from " + previousOperator + ". Camera activated."
+                        : "Shift started (" + shift + "). Camera activated.",
+                null
+        );
+
+        out.put("action", previousOperator != null ? "HANDOVER_LOGIN" : "TAPPED_IN");
+        out.put("cameraAction", "START");
+        out.put("previousOperator", previousOperator);
+        out.put("session", session);
+        return out;
+    }
+
+    public void recordAuthAuditEvent(
+            UUID userId,
+            String username,
+            String fullName,
+            String role,
+            String eventType,
+            String authMethod,
+            String stationName,
+            String clientIp,
+            String details,
+            Long sessionDurationMins
+    ) {
+        try {
+            authAuditLogRepository.save(UserAuthAuditLog.builder()
+                    .userId(userId)
+                    .username(username)
+                    .fullName(fullName)
+                    .role(role)
+                    .eventType(eventType)
+                    .authMethod(authMethod)
+                    .stationName(stationName)
+                    .clientIp(clientIp)
+                    .details(details)
+                    .sessionDurationMins(sessionDurationMins)
+                    .build());
+        } catch (Exception ignored) {
+            // Never block authentication on audit write
+        }
+    }
+
+    public List<UserAuthAuditLog> listAuthAuditLogs(String role, String search) {
+        List<UserAuthAuditLog> all = authAuditLogRepository.findTop200ByOrderByCreatedAtDesc();
+        return all.stream()
+                .filter(l -> role == null || role.isBlank() || "ALL".equalsIgnoreCase(role)
+                        || role.equalsIgnoreCase(l.getRole()))
+                .filter(l -> {
+                    if (search == null || search.isBlank()) return true;
+                    String q = search.trim().toLowerCase();
+                    return (l.getFullName() != null && l.getFullName().toLowerCase().contains(q))
+                            || (l.getUsername() != null && l.getUsername().toLowerCase().contains(q))
+                            || (l.getEventType() != null && l.getEventType().toLowerCase().contains(q))
+                            || (l.getDetails() != null && l.getDetails().toLowerCase().contains(q));
+                })
+                .collect(Collectors.toList());
+    }
+
+    public Map<String, Object> recordStationReset(String stationName, String clientIp) {
+        String station = (stationName == null || stationName.isBlank()) ? "STATION-1" : stationName.trim();
+        CustomUserDetails current = getCurrentAuthenticatedUser();
+        recordAuthAuditEvent(
+                current != null ? current.getUserId() : null,
+                current != null ? current.getUsername() : "station-operator",
+                current != null ? current.getFullName() : "Station Operator",
+                current != null ? current.getRole() : "WORKER",
+                "STATION_RESET",
+                "STATION_UI",
+                station,
+                clientIp,
+                "Operator triggered camera & inspection cycle reset (shift remains active).",
+                null
+        );
+        Map<String, Object> out = new LinkedHashMap<>();
+        out.put("status", "ok");
+        out.put("station", station);
+        out.put("message", "Station reset recorded.");
+        return out;
     }
 
     public String detectCurrentShift() {
@@ -182,7 +342,6 @@ public class VisionService {
             m.put("department", u.getDepartment());
             m.put("isActive", u.getIsActive());
             m.put("nfcUid", u.getNfcUid());
-            m.put("authorityPin", u.getAuthorityPin() != null ? u.getAuthorityPin() : "");
             m.put("hasAuthorityPin", u.getAuthorityPin() != null && !u.getAuthorityPin().isBlank());
             return m;
         }).collect(Collectors.toList());
@@ -211,7 +370,7 @@ public class VisionService {
 
         if (authorityPin != null) {
             String trimmedPin = authorityPin.trim();
-            user.setAuthorityPin(trimmedPin.isEmpty() ? null : trimmedPin);
+            user.setAuthorityPin(trimmedPin.isEmpty() ? null : passwordEncoder.encode(trimmedPin));
         }
 
         User saved = userRepository.save(user);
@@ -221,7 +380,6 @@ public class VisionService {
         out.put("employeeCode", saved.getEmployeeCode());
         out.put("role", saved.getRole().name());
         out.put("nfcUid", saved.getNfcUid());
-        out.put("authorityPin", saved.getAuthorityPin() != null ? saved.getAuthorityPin() : "");
         out.put("hasAuthorityPin", saved.getAuthorityPin() != null && !saved.getAuthorityPin().isBlank());
         return out;
     }
@@ -496,7 +654,7 @@ public class VisionService {
             }
 
             String ncCode = "VNC-" + ZonedDateTime.now(IST).format(NC_TS_FMT) + "-" +
-                    String.format("%03d", (int) ((System.currentTimeMillis() / 7) % 1000));
+                    String.format("%03d", NC_SEQ.updateAndGet(n -> (n + 1) % 1000));
 
             createdEscalation = VisionNcEscalation.builder()
                     .ncCode(ncCode)
@@ -618,11 +776,19 @@ public class VisionService {
             return byBadge;
         }
 
-        // 2. Higher-Authority PIN
+        // 2. Higher-Authority PIN (supports BCrypt-hashed PINs + legacy plaintext fallback)
         if (authorityPin != null && !authorityPin.isBlank()) {
-            List<User> pinUsers = userRepository.findByAuthorityPin(authorityPin.trim());
-            Optional<User> authUser = pinUsers.stream()
+            String rawPin = authorityPin.trim();
+            Optional<User> authUser = userRepository.findAll().stream()
                     .filter(u -> Boolean.TRUE.equals(u.getIsActive()) && isAuthorityRole(u.getRole()))
+                    .filter(u -> u.getAuthorityPin() != null && !u.getAuthorityPin().isBlank())
+                    .filter(u -> {
+                        String stored = u.getAuthorityPin();
+                        if (stored.startsWith("$2a$") || stored.startsWith("$2b$") || stored.startsWith("$2y$")) {
+                            return passwordEncoder.matches(rawPin, stored);
+                        }
+                        return stored.equals(rawPin);
+                    })
                     .findFirst();
             if (authUser.isPresent()) {
                 return authUser.get();

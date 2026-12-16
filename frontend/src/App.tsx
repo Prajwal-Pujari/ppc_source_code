@@ -10,8 +10,10 @@ import { useAuthStore } from '@/store/authStore';
 import { QueryClientProvider } from '@tanstack/react-query';
 import { queryClient } from '@/lib/queryClient';
 import AppLayout from '@/components/layout/AppLayout';
-import { ProtectedRoute } from '@/components/layout/AuthGuards';
+import { ProtectedRoute, SuperAdminGate, SidebarAccessGate } from '@/components/layout/AuthGuards';
+import { getDefaultLandingPath } from '@/lib/sidebarPermissions';
 import LoginPage from '@/pages/auth/LoginPage';
+import SetupWizardPage from '@/pages/auth/SetupWizardPage';
 import DashboardPage from '@/pages/dashboard/DashboardPage';
 import MyTasksPage from '@/pages/dashboard/MyTasksPage';
 import CalibrationTasksPage from '@/pages/dashboard/CalibrationTasksPage';
@@ -46,6 +48,7 @@ export default function App() {
         <Routes>
           <Route path="/" element={<Navigate to="/login" replace />} />
           <Route path="/login" element={<LoginPage />} />
+          <Route path="/setup" element={<SetupWizardPage />} />
           <Route path="/verify/:id" element={<JobCardVerificationPage />} />
 
           <Route element={<ProtectedRoute />}>
@@ -63,24 +66,24 @@ export default function App() {
               <Route path="/job-cards/:id" element={<JobCardDetailPage />} />
               <Route path="/calibration-report/:id" element={<CalibrationReportPage />} />
               <Route path="/analytics" element={<AnalyticsPage />} />
-              <Route path="/pqc/auto-vision-inspection" element={<AutoVisionInspectionPage />} />
-              <Route path="/pqc/vision-floor" element={<ShopFloorVisionMonitorPage />} />
-              <Route path="/pqc/vision-studio" element={<VisionModelStudioPage />} />
-              <Route path="/pqc/vision-intelligence" element={<VisionIntelligencePage />} />
-              <Route path="/pqc/vision-results" element={<VisionInspectionResultsPage />} />
-              <Route path="/pqc/vision-shifts" element={<VisionNfcShiftsPage />} />
-              <Route path="/pqc/vision-archive" element={<VisionArchivePage />} />
+              <Route path="/pqc/auto-vision-inspection" element={<SidebarAccessGate path="/pqc/auto-vision-inspection"><AutoVisionInspectionPage /></SidebarAccessGate>} />
+              <Route path="/pqc/vision-floor" element={<SidebarAccessGate path="/pqc/vision-floor"><ShopFloorVisionMonitorPage /></SidebarAccessGate>} />
+              <Route path="/pqc/vision-studio" element={<SuperAdminGate><VisionModelStudioPage /></SuperAdminGate>} />
+              <Route path="/pqc/vision-intelligence" element={<SidebarAccessGate path="/pqc/vision-intelligence"><VisionIntelligencePage /></SidebarAccessGate>} />
+              <Route path="/pqc/vision-results" element={<SidebarAccessGate path="/pqc/vision-results"><VisionInspectionResultsPage /></SidebarAccessGate>} />
+              <Route path="/pqc/vision-shifts" element={<SidebarAccessGate path="/settings/users"><VisionNfcShiftsPage /></SidebarAccessGate>} />
+              <Route path="/pqc/vision-archive" element={<SidebarAccessGate path="/pqc/vision-archive"><VisionArchivePage /></SidebarAccessGate>} />
               <Route path="/operations-tracking" element={<OperationsAnalyticsPage />} />
               <Route path="/assign-operations" element={<AssignOperationsPage />} />
-              <Route path="/nc-records" element={<NcRecordsPage />} />
+              <Route path="/nc-records" element={<SidebarAccessGate path="/nc-records"><NcRecordsPage /></SidebarAccessGate>} />
               <Route path="/approvals" element={<CalibrationApprovalPage />} />
               <Route path="/reports" element={<ProductionPlanningPage />} />
               <Route path="/master/gauges" element={<GaugeMasterPage />} />
               <Route path="/master/operations" element={<OperationMasterPage />} />
               <Route path="/master/customers" element={<CustomerMasterPage />} />
-              <Route path="/settings/users" element={<UserManagementPage />} />
+              <Route path="/settings/users" element={<SidebarAccessGate path="/settings/users"><UserManagementPage /></SidebarAccessGate>} />
               <Route path="/settings/is3455" element={<Is3455MasterPage />} />
-              <Route path="/settings" element={<SettingsPage />} />
+              <Route path="/settings" element={<SidebarAccessGate path="/settings"><SettingsPage /></SidebarAccessGate>} />
             </Route>
           </Route>
 
@@ -102,6 +105,5 @@ function PlaceholderPage({ title }: { title: string }) {
 
 function RoleRedirect() {
   const user = useAuthStore((s) => s.user);
-  if (user?.role === 'WORKER') return <Navigate to="/pqc/auto-vision-inspection" replace />;
-  return <Navigate to="/pqc/vision-intelligence" replace />;
+  return <Navigate to={getDefaultLandingPath(user)} replace />;
 }

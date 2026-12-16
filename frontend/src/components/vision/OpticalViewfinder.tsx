@@ -81,7 +81,7 @@ export default function OpticalViewfinder({
         return { color: '#EF6461', label: CLASS_LABELS[cls] || cls, tone: 'danger' as const };
       }
     }
-    return { color: '#D4B06A', label: CLASS_LABELS[cls] || cls, tone: 'neutral' as const };
+    return { color: '#C49590', label: CLASS_LABELS[cls] || cls, tone: 'neutral' as const };
   }, [camConnected, antiSpoofFailed, expectedClass, cls, conf]);
 
   // Compute proportional ROI box percentage relative to sensor height
@@ -178,13 +178,13 @@ export default function OpticalViewfinder({
             />
             <span className="font-mono" style={{ letterSpacing: '0.03em' }}>
               {camConnected
-                ? `${live?.camera.resolution?.[0] || 0}x${live?.camera.resolution?.[1] || 0} · ${live?.camera.fps || 0} FPS`
+                ? `${live?.camera.serial ? `S/N ${live.camera.serial} · ` : ''}${live?.camera.resolution?.[0] || 0}x${live?.camera.resolution?.[1] || 0} · ${live?.camera.fps || 0} FPS`
                 : live?.camera.label || 'DISCONNECTED'}
             </span>
             {live?.model?.is_loaded && (
               <>
                 <span style={{ opacity: 0.3 }}>|</span>
-                <span className="font-mono" style={{ color: '#D4B06A' }}>
+                <span className="font-mono" style={{ color: '#C49590' }}>
                   {live.model.arch.replace('_', '-').toUpperCase()} · {live.inference_ms}ms
                   {live.model.encrypted_vault ? ' · AES-256' : ''}
                 </span>
@@ -217,7 +217,7 @@ export default function OpticalViewfinder({
                   borderRadius: 999,
                   background: 'rgba(18, 17, 15, 0.84)',
                   backdropFilter: 'blur(10px)',
-                  border: '1px solid rgba(212, 176, 106, 0.45)',
+                  border: '1px solid rgba(196, 149, 144, 0.45)',
                   color: '#F5F2ED',
                   fontSize: 11,
                   fontWeight: 600,

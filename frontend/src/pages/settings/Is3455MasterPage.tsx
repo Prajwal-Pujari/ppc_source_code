@@ -8,7 +8,7 @@ import { BookOpen, Filter } from 'lucide-react';
 const GRADES = [5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16];
 const SYM_ORDER = ['T', 'H/2', 'Y', 'Z', 'A'];
 const SYM_COLORS: Record<string, string> = {
-  'T': '#1E3A8A', 'H/2': '#8B6914', 'Y': '#0E7490', 'Z': '#7C3AED', 'A': '#6B7280',
+  'T': '#1E3A8A', 'H/2': '#69403C', 'Y': '#0E7490', 'Z': '#7C3AED', 'A': '#6B7280',
 };
 
 function getGradeVal(v: Is3455ToleranceValue, grade: number): number | null {
@@ -61,7 +61,7 @@ export default function Is3455MasterPage() {
           <button key={type} onClick={() => setFilterType(type)} style={{
             padding: '8px 20px', borderRadius: 999, fontSize: 13, fontWeight: 600, cursor: 'pointer',
             border: filterType === type ? '2px solid var(--copper-bronze)' : '2px solid var(--silk)',
-            background: filterType === type ? 'rgba(139,105,20,0.08)' : 'white',
+            background: filterType === type ? 'rgba(105, 64, 60,0.08)' : 'white',
             color: filterType === type ? 'var(--copper-bronze)' : 'var(--slate)',
             transition: 'all 0.15s',
           }}>
@@ -98,13 +98,13 @@ export default function Is3455MasterPage() {
                   return sortedVals.map((val: Is3455ToleranceValue, vIdx: number) => (
                     <tr key={`${range.id}-${val.symValue}`}
                       style={{
-                        background: vIdx === 0 ? 'rgba(139,105,20,0.03)' : 'transparent',
+                        background: vIdx === 0 ? 'rgba(105, 64, 60,0.03)' : 'transparent',
                         borderBottom: vIdx === sortedVals.length - 1 ? '2px solid var(--silk)' : undefined,
                       }}>
                       {vIdx === 0 && (
                         <td rowSpan={sortedVals.length} style={{
                           ...tdStyle, textAlign: 'left', fontWeight: 700, fontSize: 13,
-                          color: 'var(--charcoal)', background: 'rgba(139,105,20,0.04)',
+                          color: 'var(--charcoal)', background: 'rgba(105, 64, 60,0.04)',
                           borderRight: '2px solid var(--silk)', verticalAlign: 'middle',
                         }}>
                           {range.rangeLabel}
@@ -117,7 +117,7 @@ export default function Is3455MasterPage() {
                       <td style={{
                         ...tdStyle, fontWeight: 700, fontSize: 11,
                         color: SYM_COLORS[val.symValue] || 'var(--charcoal)',
-                        background: 'rgba(139,105,20,0.02)', borderRight: '1px solid var(--silk)',
+                        background: 'rgba(105, 64, 60,0.02)', borderRight: '1px solid var(--silk)',
                       }}>
                         {val.symValue}
                       </td>
@@ -143,7 +143,7 @@ export default function Is3455MasterPage() {
       )}
 
       {/* Legend */}
-      <div style={{ marginTop: 20, padding: '16px 20px', borderRadius: 10, background: 'rgba(139,105,20,0.04)', border: '1px solid rgba(139,105,20,0.12)' }}>
+      <div style={{ marginTop: 20, padding: '16px 20px', borderRadius: 10, background: 'rgba(105, 64, 60,0.04)', border: '1px solid rgba(105, 64, 60,0.12)' }}>
         <div style={{ display: 'flex', gap: 24, flexWrap: 'wrap', fontSize: 12 }}>
           {SYM_ORDER.map(sym => (
             <span key={sym} style={{ display: 'flex', alignItems: 'center', gap: 6 }}>

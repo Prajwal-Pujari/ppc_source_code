@@ -20,8 +20,8 @@ const STATUS_CFG: Record<string, { bg: string; text: string; dot: string; label:
 };
 
 const css = `
-  .gradient-copper{background:linear-gradient(135deg,#8B6914,#6F5100)}
-  .ambient-shadow{box-shadow:0 4px 20px 0 rgba(139,105,20,.04),0 12px 40px 0 rgba(48,49,47,.08)}
+  .gradient-copper{background:linear-gradient(135deg, #69403C, #4D2B28)}
+  .ambient-shadow{box-shadow:0 4px 20px 0 rgba(105, 64, 60,.04),0 12px 40px 0 rgba(48,49,47,.08)}
   @keyframes pulse-dot{0%,100%{opacity:1}50%{opacity:.4}}
   .pulse-dot{animation:pulse-dot 1.5s ease-in-out infinite}
   .jc-panel{background:var(--bone-white);border:1px solid var(--silk);border-radius:10px;overflow:hidden;transition:box-shadow .2s}
@@ -189,15 +189,15 @@ export default function MyTasksPage() {
           const active = activeTab === tab.key;
           return (
             <button key={tab.key} onClick={() => setActiveTab(tab.key)} style={{
-              padding: '10px 20px', borderRadius: 999, border: active ? '1.5px solid #8B6914' : '1.5px solid var(--silk)',
-              background: active ? 'rgba(139,105,20,0.06)' : 'white', cursor: 'pointer',
+              padding: '10px 20px', borderRadius: 999, border: active ? '1.5px solid #69403C' : '1.5px solid var(--silk)',
+              background: active ? 'rgba(105, 64, 60,0.06)' : 'white', cursor: 'pointer',
               display: 'flex', alignItems: 'center', gap: 8, transition: 'all .2s',
-              fontWeight: active ? 600 : 400, color: active ? '#6F5100' : '#807665', fontSize: 13,
+              fontWeight: active ? 600 : 400, color: active ? '#69403C' : '#807665', fontSize: 13,
             }}>
               <Icon size={15} />
               {tab.label}
               <span style={{
-                background: active ? '#8B6914' : '#D1C5B2', color: 'white',
+                background: active ? '#69403C' : '#D1C5B2', color: 'white',
                 padding: '2px 8px', borderRadius: 999, fontSize: 11, fontWeight: 600
               }}>
                 {tab.count}
@@ -255,14 +255,14 @@ export default function MyTasksPage() {
           {groupedTasks.map(({ po, tasks: poTasks }) => (
             <div key={po.id} style={{ background: '#F5F3F0', borderRadius: 12, border: '1px solid #D1C5B2' + '40', overflow: 'hidden' }}>
               {/* ─── PO Card Header (clickable) ─── */}
-              <div onClick={() => togglePO(po.id)} style={{ padding: '18px 24px', background: 'linear-gradient(135deg, rgba(139,105,20,0.06), rgba(111,81,0,0.03))', borderBottom: (expandedPOs[po.id] !== false) ? '1px solid #D1C5B240' : 'none', display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 10, cursor: 'pointer', userSelect: 'none' }}>
+              <div onClick={() => togglePO(po.id)} style={{ padding: '18px 24px', background: 'linear-gradient(135deg, rgba(105, 64, 60,0.06), rgba(105, 64, 60,0.03))', borderBottom: (expandedPOs[po.id] !== false) ? '1px solid #D1C5B240' : 'none', display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 10, cursor: 'pointer', userSelect: 'none' }}>
                 <div style={{ display: 'flex', alignItems: 'center', gap: 14 }}>
-                  <div style={{ width: 38, height: 38, borderRadius: 10, background: 'rgba(139,105,20,0.10)', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
-                    <FileText size={18} color="#8B6914" />
+                  <div style={{ width: 38, height: 38, borderRadius: 10, background: 'rgba(105, 64, 60,0.10)', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
+                    <FileText size={18} color="#69403C" />
                   </div>
                   <div>
                     <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
-                      <span className="font-mono" style={{ fontSize: 16, fontWeight: 700, color: '#6F5100', letterSpacing: '-0.02em' }}>{po.poNumber}</span>
+                      <span className="font-mono" style={{ fontSize: 16, fontWeight: 700, color: '#69403C', letterSpacing: '-0.02em' }}>{po.poNumber}</span>
                       <span style={{ fontSize: 11, fontWeight: 600, color: '#807665', background: 'white', padding: '2px 10px', borderRadius: 999, border: '1px solid #D1C5B240' }}>{poTasks.length} {poTasks.length === 1 ? 'Job' : 'Jobs'}</span>
                     </div>
                     <span style={{ fontSize: 13, color: '#807665', marginTop: 2, display: 'block' }}>{po.customer?.name || po.customerName || 'Customer'}</span>
@@ -328,7 +328,7 @@ export default function MyTasksPage() {
                               <>
                                 {task.operationMaster?.isCalibration ? (
                                   <button onClick={() => setActiveObservation({ taskId: task.id, gauge: task.gauge })}
-                                    style={{ flex: 1, background: '#8B6914', color: 'white', padding: '10px 0', borderRadius: 10, border: 'none', fontWeight: 500, fontSize: 13, cursor: 'pointer', display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 6 }}>
+                                    style={{ flex: 1, background: '#69403C', color: 'white', padding: '10px 0', borderRadius: 10, border: 'none', fontWeight: 500, fontSize: 13, cursor: 'pointer', display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 6 }}>
                                     <ClipboardList size={14} /> Enter Observations
                                   </button>
                                 ) : (
@@ -364,8 +364,8 @@ export default function MyTasksPage() {
 
                           {/* Active Operation Indicator */}
                           {isInProgress && (
-                            <div className="ambient-shadow" style={{ position: 'relative', overflow: 'hidden', background: 'white', border: '1px solid rgba(139,105,20,0.2)', borderRadius: 8, padding: '14px 18px' }}>
-                              <div style={{ position: 'absolute', top: 0, left: 0, width: 3, height: '100%', background: 'linear-gradient(135deg,#8B6914,#6F5100)' }} />
+                            <div className="ambient-shadow" style={{ position: 'relative', overflow: 'hidden', background: 'white', border: '1px solid rgba(105, 64, 60,0.2)', borderRadius: 8, padding: '14px 18px' }}>
+                              <div style={{ position: 'absolute', top: 0, left: 0, width: 3, height: '100%', background: 'linear-gradient(135deg, #69403C, #4D2B28)' }} />
                               <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
                                 <span className="pulse-dot" style={{ width: 8, height: 8, borderRadius: '50%', background: '#FFBF00' }} />
                                 <span style={{ fontSize: 13, fontWeight: 600, color: '#B8860B', letterSpacing: '.03em' }}>OPERATION IN PROGRESS</span>
@@ -394,8 +394,8 @@ export default function MyTasksPage() {
                             <div style={{ display: 'flex', flexDirection: 'column', gap: 12, marginTop: 4 }}>
                               {/* Line Notes */}
                               {task.gauge?.poLineItem?.lineNotes && (
-                                <div style={{ background: 'rgba(139,105,20,0.04)', border: '1px solid rgba(139,105,20,0.12)', borderRadius: 8, padding: '12px 16px', fontSize: 13 }}>
-                                  <span style={{ fontWeight: 600, color: '#6F5100', marginRight: 8 }}>Line Note:</span>
+                                <div style={{ background: 'rgba(105, 64, 60,0.04)', border: '1px solid rgba(105, 64, 60,0.12)', borderRadius: 8, padding: '12px 16px', fontSize: 13 }}>
+                                  <span style={{ fontWeight: 600, color: '#69403C', marginRight: 8 }}>Line Note:</span>
                                   <span style={{ color: '#4E4637' }}>{task.gauge.poLineItem.lineNotes}</span>
                                 </div>
                               )}
@@ -408,15 +408,15 @@ export default function MyTasksPage() {
                                 </div>
                               )}
                               {task.qualityParams?.measuredValue && (
-                                <div style={{ background: 'rgba(139,105,20,0.04)', border: '1px solid rgba(139,105,20,0.12)', borderRadius: 8, padding: '12px 16px', fontSize: 13 }}>
-                                  <span style={{ fontWeight: 600, color: '#6F5100', marginRight: 8 }}>Measurement:</span>
+                                <div style={{ background: 'rgba(105, 64, 60,0.04)', border: '1px solid rgba(105, 64, 60,0.12)', borderRadius: 8, padding: '12px 16px', fontSize: 13 }}>
+                                  <span style={{ fontWeight: 600, color: '#69403C', marginRight: 8 }}>Measurement:</span>
                                   <span className="font-mono" style={{ color: '#1B1C1A' }}>{task.qualityParams.measuredValue}</span>
                                 </div>
                               )}
 
                               {/* Serial Number Link */}
                               <button onClick={() => navigate(`/job-cards/${task.gauge?.id}`)}
-                                style={{ alignSelf: 'flex-start', background: 'none', border: '1px solid var(--silk)', borderRadius: 8, padding: '8px 16px', cursor: 'pointer', fontSize: 12, color: '#6F5100', fontWeight: 500, display: 'flex', alignItems: 'center', gap: 6 }}>
+                                style={{ alignSelf: 'flex-start', background: 'none', border: '1px solid var(--silk)', borderRadius: 8, padding: '8px 16px', cursor: 'pointer', fontSize: 12, color: '#69403C', fontWeight: 500, display: 'flex', alignItems: 'center', gap: 6 }}>
                                 View Full Job Card →
                               </button>
                             </div>

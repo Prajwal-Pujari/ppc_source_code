@@ -178,7 +178,7 @@ public class VisionEmailService {
                 row("Re-Inspection Result", res.getOverallResult()) +
                 row("Operator & Shift", res.getOperatorName() + " · " + res.getShiftName()) +
                 "</table>";
-        String html = buildEmailShell("REPEAT-NC REWORK PART LOGGED", "#8B6914", res.getDataMatrix() + " — " + res.getOverallResult(), body);
+        String html = buildEmailShell("REPEAT-NC REWORK PART LOGGED", "#69403C", res.getDataMatrix() + " — " + res.getOverallResult(), body);
         CompletableFuture.runAsync(() -> {
             try {
                 sendHtmlNow(s, recipients, subject, html);

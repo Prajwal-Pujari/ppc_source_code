@@ -17,7 +17,7 @@ const S: Record<string, { color: string; bg: string; icon: any; label: string }>
   REJECTED:      { color: '#8B3A3A', bg: '#F8EEEE', icon: AlertTriangle, label: 'Rejected' },
 };
 
-const ACCENTS = ['#8B6914','#4A6FA5','#6B5A8B','#3A6B4A','#8B3A3A','#C68B2F','#2D6A7E','#7A5C3E'];
+const ACCENTS = ['#69403C','#4A6FA5','#6B5A8B','#3A6B4A','#8B3A3A','#C68B2F','#2D6A7E','#7A5C3E'];
 
 const MONTHS = ['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'];
 
@@ -206,7 +206,7 @@ export default function JobCardListPage() {
                   width: '100%', textAlign: 'left', border: 'none', cursor: 'pointer',
                   padding: '14px 14px', borderRadius: 10, marginBottom: 4,
                   background: isActive ? 'var(--bone-white)' : 'transparent',
-                  boxShadow: isActive ? '0 2px 8px rgba(139,105,20,0.06)' : 'none',
+                  boxShadow: isActive ? '0 2px 8px rgba(105, 64, 60,0.06)' : 'none',
                   transition: 'all 0.2s',
                   borderLeft: isActive ? `3px solid ${accent}` : '3px solid transparent',
                 }}
@@ -301,7 +301,7 @@ export default function JobCardListPage() {
                   <button onClick={() => setMonthFilter('ALL')} style={{
                     padding: '4px 12px', borderRadius: 6, fontSize: 10, fontWeight: 600,
                     border: monthFilter === 'ALL' ? '1.5px solid var(--copper-bronze)' : '1px solid var(--silk)',
-                    background: monthFilter === 'ALL' ? 'rgba(139,105,20,0.06)' : 'white',
+                    background: monthFilter === 'ALL' ? 'rgba(105, 64, 60,0.06)' : 'white',
                     color: monthFilter === 'ALL' ? 'var(--copper-bronze)' : 'var(--ash)',
                     cursor: 'pointer', transition: 'all 0.15s',
                   }}>All Time</button>
@@ -313,7 +313,7 @@ export default function JobCardListPage() {
                       <button key={m} onClick={() => setMonthFilter(m)} style={{
                         padding: '4px 12px', borderRadius: 6, fontSize: 10, fontWeight: 600,
                         border: active ? '1.5px solid var(--copper-bronze)' : '1px solid var(--silk)',
-                        background: active ? 'rgba(139,105,20,0.06)' : 'white',
+                        background: active ? 'rgba(105, 64, 60,0.06)' : 'white',
                         color: active ? 'var(--copper-bronze)' : 'var(--ash)',
                         cursor: 'pointer', transition: 'all 0.15s', whiteSpace: 'nowrap',
                       }}>{label}</button>
@@ -384,7 +384,7 @@ export default function JobCardListPage() {
                         onMouseEnter={e => {
                           const el = e.currentTarget as HTMLDivElement;
                           el.style.transform = 'translateY(-3px)';
-                          el.style.boxShadow = '0 8px 24px rgba(139,105,20,0.10)';
+                          el.style.boxShadow = '0 8px 24px rgba(105, 64, 60,0.10)';
                           el.style.borderColor = cfg.color + '60';
                         }}
                         onMouseLeave={e => {

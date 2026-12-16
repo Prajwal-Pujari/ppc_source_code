@@ -39,6 +39,34 @@ public class AuthService {
 
     @Transactional
     public AuthResponse badgeLogin(String badgeInput, String stationName) {
+        return badgeLogin(badgeInput, stationName, null);
+    }
+
+    @Transactional
+    public AuthResponse badgeLogin(String badgeInput, String stationName, String clientIp) {
+        User user = resolveBadgeUser(badgeInput);
+        // On /login page: tapping a card always logs in (auto-handover if previous operator forgot to tap out)
+        visionService.handleRfidBadgeToggle(user, stationName, clientIp, false);
+        return issueTokensForUser(user);
+    }
+
+    /**
+     * Used when an operator is already signed in on the shop floor:
+     * - Same RFID card tapped again -> ends shift, logs RFID_SHIFT_TAP_OUT, signals camera STOP.
+     * - Different RFID card tapped -> auto-closes previous operator's shift, logs in new operator, keeps camera START.
+     */
+    @Transactional
+    public java.util.Map<String, Object> badgeToggle(String badgeInput, String stationName, String clientIp) {
+        User user = resolveBadgeUser(badgeInput);
+        java.util.Map<String, Object> toggle = visionService.handleRfidBadgeToggle(user, stationName, clientIp, true);
+        String action = String.valueOf(toggle.get("action"));
+        if ("TAPPED_IN".equals(action) || "HANDOVER_LOGIN".equals(action)) {
+            toggle.put("auth", issueTokensForUser(user));
+        }
+        return toggle;
+    }
+
+    private User resolveBadgeUser(String badgeInput) {
         String key = badgeInput == null ? "" : badgeInput.trim();
         if (key.isEmpty()) {
             throw new IllegalArgumentException("Please tap your RFID / NFC card.");
@@ -51,10 +79,10 @@ public class AuthService {
         if (Boolean.FALSE.equals(user.getIsActive())) {
             throw new IllegalStateException("User account '" + user.getFullName() + "' is inactive.");
         }
+        return user;
+    }
 
-        // Start their shift session with ±30-minute early/overtime shift grace
-        visionService.startFreshShiftSession(user, stationName);
-
+    private AuthResponse issueTokensForUser(User user) {
         java.util.UUID factoryId = user.getFactory() != null ? user.getFactory().getId() : null;
 
         String accessToken = tokenProvider.generateAccessToken(
@@ -75,21 +103,34 @@ public class AuthService {
                 .accessToken(accessToken)
                 .refreshToken(refreshToken)
                 .tokenType("Bearer")
-                .user(AuthResponse.UserInfo.builder()
-                        .id(user.getId())
-                        .username(user.getUsername())
-                        .fullName(user.getFullName())
-                        .role(user.getRole().name())
-                        .employeeCode(user.getEmployeeCode())
-                        .factoryId(factoryId)
-                        .isCalibrationWorker(Boolean.TRUE.equals(user.getIsCalibrationWorker()))
-                        .signatureUrl(user.getSignatureUrl())
-                        .build())
+                .user(buildUserInfo(user))
+                .build();
+    }
+
+    private AuthResponse.UserInfo buildUserInfo(User user) {
+        java.util.UUID factoryId = user.getFactory() != null ? user.getFactory().getId() : null;
+        return AuthResponse.UserInfo.builder()
+                .id(user.getId())
+                .username(user.getUsername())
+                .fullName(user.getFullName())
+                .email(user.getEmail())
+                .role(user.getRole().name())
+                .employeeCode(user.getEmployeeCode())
+                .factoryId(factoryId)
+                .isCalibrationWorker(Boolean.TRUE.equals(user.getIsCalibrationWorker()))
+                .isSuperAdmin(user.isEffectiveSuperAdmin())
+                .allowedSidebarPaths(user.getAllowedSidebarPathList())
+                .signatureUrl(user.getSignatureUrl())
                 .build();
     }
 
     @Transactional
     public AuthResponse login(LoginRequest request) {
+        return login(request, null);
+    }
+
+    @Transactional
+    public AuthResponse login(LoginRequest request, String clientIp) {
         log.info("=== LOGIN ATTEMPT for: {}", request.getUsername());
         try {
             Authentication authentication = authenticationManager.authenticate(
@@ -117,11 +158,23 @@ public class AuthService {
                 userRepository.save(dbUser);
             }
 
-            return AuthResponse.builder()
-                    .accessToken(accessToken)
-                    .refreshToken(refreshToken)
-                    .tokenType("Bearer")
-                    .user(AuthResponse.UserInfo.builder()
+            // Record role-based web login without disturbing any active shop-floor camera shift
+            visionService.recordAuthAuditEvent(
+                    userDetails.getUserId(),
+                    userDetails.getUsername(),
+                    userDetails.getFullName(),
+                    userDetails.getRole(),
+                    "LOGIN",
+                    "PASSWORD",
+                    null,
+                    clientIp,
+                    "Signed in via username & password (shop-floor camera session unaffected).",
+                    null
+            );
+
+            AuthResponse.UserInfo userInfo = dbUser != null
+                    ? buildUserInfo(dbUser)
+                    : AuthResponse.UserInfo.builder()
                             .id(userDetails.getUserId())
                             .username(userDetails.getUsername())
                             .fullName(userDetails.getFullName())
@@ -129,8 +182,14 @@ public class AuthService {
                             .employeeCode(userDetails.getEmployeeCode())
                             .factoryId(userDetails.getFactoryId())
                             .isCalibrationWorker(userDetails.isCalibrationWorker())
-                            .signatureUrl(dbUser != null ? dbUser.getSignatureUrl() : null)
-                            .build())
+                            .isSuperAdmin(User.isDesignatedSuperAdmin(userDetails.getUsername()))
+                            .build();
+
+            return AuthResponse.builder()
+                    .accessToken(accessToken)
+                    .refreshToken(refreshToken)
+                    .tokenType("Bearer")
+                    .user(userInfo)
                     .build();
 
         } catch (Exception e) {
@@ -162,20 +221,25 @@ public class AuthService {
                 .accessToken(newAccessToken)
                 .refreshToken(refreshToken)
                 .tokenType("Bearer")
-                .user(AuthResponse.UserInfo.builder()
-                        .id(user.getId())
-                        .username(user.getUsername())
-                        .fullName(user.getFullName())
-                        .role(user.getRole().name())
-                        .employeeCode(user.getEmployeeCode())
-                        .factoryId(user.getFactory() != null ? user.getFactory().getId() : null)
-                        .isCalibrationWorker(Boolean.TRUE.equals(user.getIsCalibrationWorker()))
-                        .signatureUrl(user.getSignatureUrl())
-                        .build())
+                .user(buildUserInfo(user))
                 .build();
     }
 
     public void logout(String accessToken, String refreshToken) {
+        logout(accessToken, refreshToken, null);
+    }
+
+    public void logout(String accessToken, String refreshToken, String clientIp) {
+        // Record role-based web logout WITHOUT touching any active shop-floor operator shift or camera
+        Authentication auth = SecurityContextHolder.getContext().getAuthentication();
+        if (auth != null && auth.getPrincipal() instanceof CustomUserDetails u) {
+            visionService.recordAuthAuditEvent(
+                    u.getUserId(), u.getUsername(), u.getFullName(), u.getRole(),
+                    "LOGOUT", "PASSWORD", null, clientIp,
+                    "Signed out of web session (shop-floor camera session unaffected).",
+                    null
+            );
+        }
         if (accessToken != null) {
             tokenProvider.blacklistToken(accessToken);
         }

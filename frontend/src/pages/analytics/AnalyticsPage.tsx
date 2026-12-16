@@ -70,7 +70,7 @@ export default function AnalyticsPage() {
 
       {/* ── KPI Cards ── */}
       <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(180px, 1fr))', gap: 16, marginBottom: 28 }}>
-        <KPI icon={<Users size={20} color="#8B6914" />} label="Active Customers" value={customerStats.length} bg="#FFF9E6" />
+        <KPI icon={<Users size={20} color="#69403C" />} label="Active Customers" value={customerStats.length} bg="#FFF9E6" />
         <KPI icon={<CheckCircle size={20} color="#059669" />} label="Avg On-Time Rate" value={`${avgOnTimeRate}%`} bg="#ECFDF5" />
         <KPI icon={<AlertTriangle size={20} color="#DC2626" />} label="Late POs" value={totalLate} bg="#FEF2F2" alert={totalLate > 0} />
         <KPI icon={<TrendingUp size={20} color="#4A6FA5" />} label="Total Operations" value={tasks.length} bg="#EFF6FF" />
@@ -83,14 +83,14 @@ export default function AnalyticsPage() {
           <ResponsiveContainer width="100%" height={280}>
             <AreaChart data={growthData}>
               <defs>
-                <linearGradient id="gActual" x1="0" y1="0" x2="0" y2="1"><stop offset="5%" stopColor="#8B6914" stopOpacity={0.3}/><stop offset="95%" stopColor="#8B6914" stopOpacity={0}/></linearGradient>
+                <linearGradient id="gActual" x1="0" y1="0" x2="0" y2="1"><stop offset="5%" stopColor="#69403C" stopOpacity={0.3}/><stop offset="95%" stopColor="#69403C" stopOpacity={0}/></linearGradient>
                 <linearGradient id="gPredicted" x1="0" y1="0" x2="0" y2="1"><stop offset="5%" stopColor="#4A6FA5" stopOpacity={0.3}/><stop offset="95%" stopColor="#4A6FA5" stopOpacity={0}/></linearGradient>
               </defs>
               <CartesianGrid strokeDasharray="3 3" stroke="var(--silk)" />
               <XAxis dataKey="label" tick={{ fill: 'var(--ash)', fontSize: 11 }} />
               <YAxis tick={{ fill: 'var(--ash)', fontSize: 11 }} />
               <Tooltip contentStyle={{ background: 'var(--warm-white)', border: '1px solid var(--silk)', borderRadius: 8, fontSize: 12 }} />
-              <Area type="monotone" dataKey="actual" stroke="#8B6914" fill="url(#gActual)" strokeWidth={2} name="Actual" connectNulls={false} />
+              <Area type="monotone" dataKey="actual" stroke="#69403C" fill="url(#gActual)" strokeWidth={2} name="Actual" connectNulls={false} />
               <Area type="monotone" dataKey="predicted" stroke="#4A6FA5" fill="url(#gPredicted)" strokeWidth={2} strokeDasharray="6 3" name="Predicted" connectNulls={false} />
               <Legend wrapperStyle={{ fontSize: 11 }} />
             </AreaChart>
@@ -123,7 +123,7 @@ export default function AnalyticsPage() {
               <YAxis tick={{ fill: 'var(--ash)', fontSize: 11 }} />
               <Tooltip contentStyle={{ background: 'var(--warm-white)', border: '1px solid var(--silk)', borderRadius: 8, fontSize: 12 }} />
               <Bar dataKey="Completed" stackId="a" fill="#059669" radius={[0, 0, 0, 0]} />
-              <Bar dataKey="Active" stackId="a" fill="#8B6914" radius={[0, 0, 0, 0]} />
+              <Bar dataKey="Active" stackId="a" fill="#69403C" radius={[0, 0, 0, 0]} />
               <Bar dataKey="Late" stackId="a" fill="#DC2626" radius={[4, 4, 0, 0]} />
               <Legend wrapperStyle={{ fontSize: 11 }} />
             </BarChart>
@@ -138,7 +138,7 @@ export default function AnalyticsPage() {
                 <PolarAngleAxis dataKey="metric" tick={{ fill: 'var(--ash)', fontSize: 10 }} />
                 <PolarRadiusAxis angle={30} domain={[0, 100]} tick={{ fontSize: 10 }} />
                 <Radar name="On-Time %" dataKey="On-Time %" stroke="#059669" fill="#059669" fillOpacity={0.2} />
-                <Radar name="Completion %" dataKey="Completion %" stroke="#8B6914" fill="#8B6914" fillOpacity={0.2} />
+                <Radar name="Completion %" dataKey="Completion %" stroke="#69403C" fill="#69403C" fillOpacity={0.2} />
                 <Legend wrapperStyle={{ fontSize: 11 }} />
                 <Tooltip />
               </RadarChart>

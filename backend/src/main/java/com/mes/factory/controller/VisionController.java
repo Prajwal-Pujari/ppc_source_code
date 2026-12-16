@@ -7,6 +7,7 @@ import com.mes.factory.entity.postgres.VisionNfcShiftSession;
 import com.mes.factory.service.VisionArchiveService;
 import com.mes.factory.service.VisionEmailService;
 import com.mes.factory.service.VisionService;
+import com.mes.factory.service.VisionSetupService;
 import org.springframework.core.io.FileSystemResource;
 import org.springframework.core.io.Resource;
 import org.springframework.http.HttpHeaders;
@@ -30,12 +31,52 @@ public class VisionController {
     private final VisionService visionService;
     private final VisionArchiveService archiveService;
     private final VisionEmailService emailService;
+    private final VisionSetupService setupService;
     private static Process scannerProcess;
 
-    public VisionController(VisionService visionService, VisionArchiveService archiveService, VisionEmailService emailService) {
+    public VisionController(VisionService visionService, VisionArchiveService archiveService, VisionEmailService emailService, VisionSetupService setupService) {
         this.visionService = visionService;
         this.archiveService = archiveService;
         this.emailService = emailService;
+        this.setupService = setupService;
+    }
+
+    // -------------------------------------------------------------------------
+    // Customer / Plant Profile
+    // -------------------------------------------------------------------------
+    @GetMapping("/setup/customer-profile")
+    public ResponseEntity<Map<String, Object>> getCustomerProfile() {
+        return ResponseEntity.ok(setupService.getSetupStatus());
+    }
+
+    @PutMapping("/setup/customer-profile")
+    public ResponseEntity<?> updateCustomerProfile(@RequestBody Map<String, Object> body) {
+        try {
+            return ResponseEntity.ok(setupService.updateCustomerProfile(body));
+        } catch (IllegalArgumentException ex) {
+            return ResponseEntity.badRequest().body(Collections.singletonMap("error", ex.getMessage()));
+        }
+    }
+
+    // -------------------------------------------------------------------------
+    // Role-Based Login/Logout Audit Log & Station Reset
+    // -------------------------------------------------------------------------
+    @GetMapping("/auth-logs")
+    public ResponseEntity<?> listAuthAuditLogs(
+            @RequestParam(required = false) String role,
+            @RequestParam(required = false) String search
+    ) {
+        return ResponseEntity.ok(visionService.listAuthAuditLogs(role, search));
+    }
+
+    @PostMapping("/station/reset")
+    public ResponseEntity<?> recordStationReset(
+            @RequestBody(required = false) Map<String, String> body,
+            jakarta.servlet.http.HttpServletRequest request
+    ) {
+        String station = body != null ? body.get("stationName") : "STATION-1";
+        String ip = request != null ? request.getRemoteAddr() : null;
+        return ResponseEntity.ok(visionService.recordStationReset(station, ip));
     }
 
     // -------------------------------------------------------------------------

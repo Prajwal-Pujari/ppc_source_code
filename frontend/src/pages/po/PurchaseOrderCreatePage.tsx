@@ -57,8 +57,8 @@ function GaugeOperationsPreview({ gaugeMasterId }: { gaugeMasterId: string }) {
           padding: '9px 14px',
           borderRadius: expanded ? '8px 8px 0 0' : 8,
           background: 'var(--linen)',
-          border: '1px solid rgba(139,105,20,0.18)',
-          borderBottom: expanded ? '1px solid rgba(139,105,20,0.12)' : '1px solid rgba(139,105,20,0.18)',
+          border: '1px solid rgba(105, 64, 60,0.18)',
+          borderBottom: expanded ? '1px solid rgba(105, 64, 60,0.12)' : '1px solid rgba(105, 64, 60,0.18)',
           cursor: 'pointer',
           transition: 'border-radius 0.15s',
         }}
@@ -84,7 +84,7 @@ function GaugeOperationsPreview({ gaugeMasterId }: { gaugeMasterId: string }) {
             {!expanded && ops.slice(0, 6).map((_, idx) => (
               <span key={idx} style={{
                 width: 6, height: 6, borderRadius: '50%',
-                background: idx === 0 ? 'var(--copper-bronze)' : 'rgba(139,105,20,0.25)',
+                background: idx === 0 ? 'var(--copper-bronze)' : 'rgba(105, 64, 60,0.25)',
               }} />
             ))}
             {!expanded && ops.length > 6 && (
@@ -92,7 +92,7 @@ function GaugeOperationsPreview({ gaugeMasterId }: { gaugeMasterId: string }) {
             )}
             <span style={{
               fontSize: 10, fontWeight: 700, color: 'var(--slate)',
-              background: 'rgba(139,105,20,0.1)', borderRadius: 8,
+              background: 'rgba(105, 64, 60,0.1)', borderRadius: 8,
               padding: '2px 7px', marginLeft: 6,
             }}>
               {isLoading ? '…' : `${ops.length} step${ops.length !== 1 ? 's' : ''}`}
@@ -110,7 +110,7 @@ function GaugeOperationsPreview({ gaugeMasterId }: { gaugeMasterId: string }) {
         <div style={{
           padding: '18px 20px 20px',
           background: 'var(--linen)',
-          border: '1px solid rgba(139,105,20,0.18)',
+          border: '1px solid rgba(105, 64, 60,0.18)',
           borderTop: 'none',
           borderRadius: '0 0 8px 8px',
         }}>
@@ -156,14 +156,14 @@ function GaugeOperationsPreview({ gaugeMasterId }: { gaugeMasterId: string }) {
                         background: idx === 0
                           ? 'var(--copper-bronze)'
                           : 'var(--warm-white)',
-                        border: `1.5px solid ${idx === 0 ? 'var(--copper-bronze)' : 'rgba(139,105,20,0.35)'}`,
+                        border: `1.5px solid ${idx === 0 ? 'var(--copper-bronze)' : 'rgba(105, 64, 60,0.35)'}`,
                         display: 'flex',
                         alignItems: 'center',
                         justifyContent: 'center',
                         position: 'relative',
                         flexShrink: 0,
                         boxShadow: idx === 0
-                          ? '0 2px 8px rgba(139,105,20,0.22)'
+                          ? '0 2px 8px rgba(105, 64, 60,0.22)'
                           : '0 1px 4px rgba(0,0,0,0.06)',
                       }}>
                         <span style={{
@@ -197,7 +197,7 @@ function GaugeOperationsPreview({ gaugeMasterId }: { gaugeMasterId: string }) {
                           letterSpacing: '0.06em',
                           textTransform: 'uppercase',
                           color: 'var(--copper-bronze)',
-                          background: 'rgba(139,105,20,0.1)',
+                          background: 'rgba(105, 64, 60,0.1)',
                           borderRadius: 4,
                           padding: '2px 6px',
                           maxWidth: 84,
@@ -221,10 +221,10 @@ function GaugeOperationsPreview({ gaugeMasterId }: { gaugeMasterId: string }) {
                         <div style={{
                           width: 20,
                           height: 1,
-                          background: 'rgba(139,105,20,0.3)',
+                          background: 'rgba(105, 64, 60,0.3)',
                         }} />
                         <svg width="8" height="10" viewBox="0 0 8 10" style={{ flexShrink: 0 }}>
-                          <path d="M1 1L6 5L1 9" fill="none" stroke="rgba(139,105,20,0.45)" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" />
+                          <path d="M1 1L6 5L1 9" fill="none" stroke="rgba(105, 64, 60,0.45)" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" />
                         </svg>
                       </div>
                     )}
@@ -241,7 +241,7 @@ function GaugeOperationsPreview({ gaugeMasterId }: { gaugeMasterId: string }) {
               fontSize: 10,
               letterSpacing: '0.07em',
               textTransform: 'uppercase',
-              color: 'rgba(139,105,20,0.5)',
+              color: 'rgba(105, 64, 60,0.5)',
               textAlign: 'right',
             }}>
               {ops.length} operation{ops.length !== 1 ? 's' : ''} · default sequence
@@ -301,7 +301,7 @@ function LiveTolerancePreview({ nominalSize, toleranceType, higherSize, lowerSiz
           {data.matchedRange && data.matchedGrade && (
             <div style={{ textAlign: 'right' }}>
               <span style={{ fontSize: 10, color: 'var(--ash)', display: 'block', textTransform: 'uppercase' }}>Match Found</span>
-              <span style={{ fontSize: 11, fontWeight: 600, color: 'var(--charcoal)', display: 'inline-flex', alignItems: 'center', gap: 4, background: 'rgba(139, 105, 20, 0.05)', padding: '2px 6px', borderRadius: 4 }}>
+              <span style={{ fontSize: 11, fontWeight: 600, color: 'var(--charcoal)', display: 'inline-flex', alignItems: 'center', gap: 4, background: 'rgba(105, 64, 60, 0.05)', padding: '2px 6px', borderRadius: 4 }}>
                 <Check size={12} color="var(--status-success)" />
                 {data.matchedRange} (IT{data.matchedGrade})
               </span>
@@ -852,7 +852,7 @@ export default function PurchaseOrderCreatePage() {
                     </div>
 
                     {/* Tolerance Section */}
-                    <div style={{ marginTop: 14, padding: '14px 16px', borderRadius: 8, background: 'rgba(139,105,20,0.03)', border: '1px solid rgba(139,105,20,0.12)' }}>
+                    <div style={{ marginTop: 14, padding: '14px 16px', borderRadius: 8, background: 'rgba(105, 64, 60,0.03)', border: '1px solid rgba(105, 64, 60,0.12)' }}>
                       <p style={{ fontSize: 10, fontWeight: 700, letterSpacing: '0.1em', textTransform: 'uppercase', color: 'var(--copper-bronze)', marginBottom: 10 }}>
                         IS 3455 Tolerance Parameters
                       </p>

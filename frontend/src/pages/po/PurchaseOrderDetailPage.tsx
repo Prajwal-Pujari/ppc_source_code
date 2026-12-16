@@ -34,7 +34,7 @@ const css = `
   .tol-val.wear { color: #B8860B; }
   .is3455-badge { display: inline-flex; align-items: center; gap: 4px; font-size: 10px; font-weight: 600; padding: 3px 8px; border-radius: 6px; letter-spacing: 0.04em; }
   .is3455-badge.plug { background: rgba(30,58,138,0.08); color: #1E3A8A; border: 1px solid rgba(30,58,138,0.15); }
-  .is3455-badge.snap { background: rgba(139,105,20,0.08); color: #6F5100; border: 1px solid rgba(139,105,20,0.15); }
+  .is3455-badge.snap { background: rgba(105, 64, 60,0.08); color: #69403C; border: 1px solid rgba(105, 64, 60,0.15); }
   .line-item-card { border: 1px solid var(--silk); border-radius: 12px; overflow: hidden; background: white; transition: box-shadow 0.2s; }
   .line-item-card:hover { box-shadow: 0 4px 16px rgba(48,49,47,0.06); }
   .line-item-header { display: flex; align-items: center; justify-content: space-between; padding: 16px 20px; cursor: pointer; user-select: none; }
@@ -217,7 +217,7 @@ export default function PurchaseOrderDetailPage() {
       {isDraft && (
         <div style={{
           display: 'flex', alignItems: 'center', gap: 10, padding: '12px 16px', borderRadius: 10,
-          background: 'rgba(139,105,20,0.06)', border: '1px solid rgba(139,105,20,0.2)', marginBottom: 16, fontSize: 13, color: 'var(--copper-bronze)',
+          background: 'rgba(105, 64, 60,0.06)', border: '1px solid rgba(105, 64, 60,0.2)', marginBottom: 16, fontSize: 13, color: 'var(--copper-bronze)',
         }}>
           <AlertTriangle size={15} />
           This WO is a <strong>Draft</strong>. Add line items below, then click <strong>Confirm Order</strong> to generate job cards.
@@ -259,7 +259,7 @@ export default function PurchaseOrderDetailPage() {
                   {/* Header - always visible */}
                   <div className="line-item-header" onClick={() => toggleItem(li.id)}>
                     <div style={{ display: 'flex', alignItems: 'flex-start', gap: 14, flex: 1, minWidth: 0 }}>
-                      <span style={{ fontSize: 11, fontWeight: 700, color: 'var(--copper-bronze)', background: 'rgba(139,105,20,0.08)', padding: '4px 10px', borderRadius: 6, flexShrink: 0, marginTop: 2 }}>
+                      <span style={{ fontSize: 11, fontWeight: 700, color: 'var(--copper-bronze)', background: 'rgba(105, 64, 60,0.08)', padding: '4px 10px', borderRadius: 6, flexShrink: 0, marginTop: 2 }}>
                         #{idx + 1}
                       </span>
                       <div style={{ flex: 1, minWidth: 0 }}>
@@ -282,7 +282,7 @@ export default function PurchaseOrderDetailPage() {
                             Qty: {li.quantity}
                           </span>
                           {li.materialGradeOverride && (
-                            <span style={{ fontSize: 12, fontWeight: 600, color: '#6F5100', background: 'rgba(139,105,20,0.06)', padding: '3px 10px', borderRadius: 6, border: '1px solid rgba(139,105,20,0.12)' }}>
+                            <span style={{ fontSize: 12, fontWeight: 600, color: '#69403C', background: 'rgba(105, 64, 60,0.06)', padding: '3px 10px', borderRadius: 6, border: '1px solid rgba(105, 64, 60,0.12)' }}>
                               {li.materialGradeOverride}
                             </span>
                           )}
@@ -340,7 +340,7 @@ export default function PurchaseOrderDetailPage() {
                               <span className="tol-val">{fmt(li.gaugeToleranceH)}</span>
                             </div>
                             <div className="tol-card">
-                              <h5 style={{ color: '#6F5100' }}><span style={{ fontSize: 13 }}>Y</span> (Wear)</h5>
+                              <h5 style={{ color: '#69403C' }}><span style={{ fontSize: 13 }}>Y</span> (Wear)</h5>
                               <span className="tol-val">{fmt(li.wearAllowanceY)}</span>
                             </div>
                             <div className="tol-card">
@@ -445,8 +445,8 @@ export default function PurchaseOrderDetailPage() {
 
                       {/* Notes */}
                       {li.lineNotes && (
-                        <div style={{ marginTop: 12, padding: '10px 14px', borderRadius: 8, background: 'rgba(139,105,20,0.04)', border: '1px solid rgba(139,105,20,0.12)', fontSize: 13, color: 'var(--slate)' }}>
-                          <strong style={{ color: '#6F5100' }}>Notes:</strong> {li.lineNotes}
+                        <div style={{ marginTop: 12, padding: '10px 14px', borderRadius: 8, background: 'rgba(105, 64, 60,0.04)', border: '1px solid rgba(105, 64, 60,0.12)', fontSize: 13, color: 'var(--slate)' }}>
+                          <strong style={{ color: '#69403C' }}>Notes:</strong> {li.lineNotes}
                         </div>
                       )}
                     </div>

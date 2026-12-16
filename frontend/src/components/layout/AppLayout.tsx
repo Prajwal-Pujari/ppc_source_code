@@ -4,10 +4,14 @@ import { useAuthStore } from '@/store/authStore';
 import { useUiStore } from '@/store/uiStore';
 import { useNotificationStore } from '@/store/notificationStore';
 import { useWebSocket } from '@/websocket/useWebSocket';
+import { badgeToggleApi, logoutApi } from '@/api/auth.api';
+import { getCurrentUserApi } from '@/api/users.api';
+import { canAccessSidebarPath, isSuperAdminUser } from '@/lib/sidebarPermissions';
+import { startCameraEngine, stopCameraEngine, resetCameraEngine, recordStationResetApi } from '@/api/vision.api';
 import {
   AlertTriangle,
-  BarChart3, FileText, Settings, Bell, Menu, LogOut,
-  ChevronRight, Users, Shield, CheckCircle, CheckCheck, X, ScanBarcode, Target, Cpu, LayoutGrid, HardDrive
+  BarChart3, FileText, Settings, Bell, Menu, LogOut, RotateCcw, Nfc,
+  Users, CheckCircle, CheckCheck, X, ScanBarcode, Target, Cpu, LayoutGrid, HardDrive
 } from 'lucide-react';
 
 const navSections = [
@@ -39,14 +43,22 @@ const navSections = [
 
 export default function AppLayout() {
   const user = useAuthStore((s) => s.user);
+  const refreshToken = useAuthStore((s) => s.refreshToken);
+  const setAuth = useAuthStore((s) => s.setAuth);
+  const updateUser = useAuthStore((s) => s.updateUser);
   const clearAuth = useAuthStore((s) => s.clearAuth);
   const { sidebarOpen, toggleSidebar, currentPageTitle } = useUiStore();
   const notifications = useNotificationStore((s) => s.notifications);
+  const addNotification = useNotificationStore((s) => s.addNotification);
   const markAsRead = useNotificationStore((s) => s.markAsRead);
   const markAllAsRead = useNotificationStore((s) => s.markAllAsRead);
   const clearAll = useNotificationStore((s) => s.clearAll);
 
   const [isNotifOpen, setNotifOpen] = useState(false);
+  const [resettingStation, setResettingStation] = useState(false);
+  const [shiftToast, setShiftToast] = useState<string | null>(null);
+  const rfidBufRef = useRef('');
+  const rfidLastKeyRef = useRef(0);
   const [liveNcBanner, setLiveNcBanner] = useState<{
     ncCode?: string;
     dataMatrix?: string;
@@ -92,11 +104,140 @@ export default function AppLayout() {
 
   const unreadCount = notifications.filter(n => !n.isRead).length;
   const userRole = user?.role || 'VIEWER';
+  const isSuperAdmin = isSuperAdminUser(user);
+  const isShopFloorOperator = userRole === 'WORKER' || userRole === 'QUALITY_INSPECTOR';
 
-  const handleLogout = () => {
+  // Keep current user's sidebar permissions & Super-Admin status live-synced with DB on load
+  useEffect(() => {
+    if (!user?.id) return;
+    let active = true;
+    getCurrentUserApi()
+      .then((res) => {
+        if (!active || !res.success || !res.data) return;
+        const u = res.data;
+        updateUser({
+          fullName: u.fullName,
+          email: u.email ?? null,
+          role: u.role,
+          isSuperAdmin: Boolean(u.isSuperAdmin || u.superAdmin),
+          allowedSidebarPaths: u.allowedSidebarPaths ?? null,
+          signatureUrl: u.signatureUrl,
+        });
+      })
+      .catch(() => {});
+    return () => { active = false; };
+  }, [user?.id, updateUser]);
+  const isOnVisionStation =
+    location.pathname.startsWith('/pqc/vision-floor') ||
+    location.pathname.startsWith('/pqc/auto-vision-inspection');
+
+  // Role-based web logout (ONLY for Admin / Supervisor / Viewer — NEVER touches camera or shop-floor shift)
+  const handleLogout = async () => {
+    try {
+      await logoutApi(refreshToken || undefined);
+    } catch {
+      // proceed with client sign-out even if token already expired
+    }
     clearAuth();
     window.location.href = '/login';
   };
+
+  // Operator / Admin Station & Camera Reset (resets camera & inspection cycle without ending shift)
+  const handleResetStation = async () => {
+    if (resettingStation) return;
+    setResettingStation(true);
+    try {
+      await Promise.all([resetCameraEngine(), recordStationResetApi('STATION-1')]);
+      window.dispatchEvent(new CustomEvent('aqs-station-reset'));
+      setShiftToast('Camera & inspection cycle reset cleanly.');
+      setTimeout(() => setShiftToast(null), 3500);
+    } finally {
+      setResettingStation(false);
+    }
+  };
+
+  // Global USB HID RFID Listener for Shop-Floor Operators:
+  // - Same card tapped again -> ends shift, STOPS camera, redirects to /login
+  // - Different operator card tapped -> auto-closes previous shift & seamlessly hands over to new operator
+  useEffect(() => {
+    if (!isShopFloorOperator) return;
+
+    const onKeyDown = (e: KeyboardEvent) => {
+      // Do not intercept if user is typing inside an explicit modal input (e.g., NC clearance remarks/PIN)
+      const activeTag = (document.activeElement?.tagName || '').toLowerCase();
+      if (activeTag === 'input' || activeTag === 'textarea' || activeTag === 'select') {
+        return;
+      }
+
+      const now = Date.now();
+      const gap = now - rfidLastKeyRef.current;
+
+      if (e.key === 'Enter') {
+        const captured = rfidBufRef.current.trim();
+        rfidBufRef.current = '';
+        if (captured.length >= 6 && captured.length <= 20 && /^[0-9A-Za-z]+$/.test(captured) && gap < 120) {
+          e.preventDefault();
+          e.stopPropagation();
+          badgeToggleApi(captured, 'STATION-1')
+            .then(async (res) => {
+              if (!res.success || !res.data) return;
+              const { action, previousOperator, durationMins, auth } = res.data;
+              if (action === 'TAPPED_OUT') {
+                await stopCameraEngine();
+                setShiftToast(`Shift ended (${durationMins ?? 0} mins). Camera placed in standby.`);
+                setTimeout(() => {
+                  clearAuth();
+                  window.location.href = '/login';
+                }, 900);
+              } else if ((action === 'HANDOVER_LOGIN' || action === 'TAPPED_IN') && auth?.user) {
+                const u = auth.user;
+                setAuth(
+                  {
+                    id: u.id,
+                    username: u.username,
+                    fullName: u.fullName,
+                    email: u.email ?? null,
+                    role: u.role,
+                    employeeCode: u.employeeCode,
+                    factoryId: u.factoryId,
+                    isCalibrationWorker: u.calibrationWorker || u.isCalibrationWorker || false,
+                    isSuperAdmin: Boolean(u.isSuperAdmin || u.superAdmin),
+                    allowedSidebarPaths: u.allowedSidebarPaths ?? null,
+                    signatureUrl: u.signatureUrl,
+                  },
+                  auth.accessToken,
+                  auth.refreshToken
+                );
+                void startCameraEngine();
+                const msg = previousOperator
+                  ? `Shift handover: ${previousOperator} signed out -> ${u.fullName} active.`
+                  : `Shift started for ${u.fullName}. Camera active.`;
+                setShiftToast(msg);
+                addNotification('Shift Handover', msg, 'info');
+                setTimeout(() => setShiftToast(null), 4500);
+              }
+            })
+            .catch(() => {
+              setShiftToast('Unrecognized RFID card. Register card in Users first.');
+              setTimeout(() => setShiftToast(null), 3500);
+            });
+        }
+        return;
+      }
+
+      if (e.key.length === 1 && !e.ctrlKey && !e.metaKey && !e.altKey) {
+        if (gap > 90) {
+          rfidBufRef.current = e.key;
+        } else {
+          rfidBufRef.current += e.key;
+        }
+        rfidLastKeyRef.current = now;
+      }
+    };
+
+    window.addEventListener('keydown', onKeyDown, true);
+    return () => window.removeEventListener('keydown', onKeyDown, true);
+  }, [isShopFloorOperator, clearAuth, setAuth, addNotification]);
 
   return (
     <div style={{ display: 'flex', height: '100vh', overflow: 'hidden', background: 'var(--bone-white)' }}>
@@ -144,7 +285,7 @@ export default function AppLayout() {
         {/* Navigation */}
         <nav style={{ flex: 1, overflow: 'auto', padding: '12px 12px' }}>
           {navSections.map((section) => {
-            const visibleItems = section.items.filter((item) => item.roles.includes(userRole));
+            const visibleItems = section.items.filter((item) => canAccessSidebarPath(user, item.path));
             if (visibleItems.length === 0) return null;
             return (
               <div key={section.title} style={{ marginBottom: 20 }}>
@@ -168,7 +309,7 @@ export default function AppLayout() {
                         display: 'flex', alignItems: 'center', gap: 10,
                         padding: '9px 10px', borderRadius: 8, fontSize: 13,
                         color: isActive ? 'var(--copper-bronze)' : 'var(--slate)',
-                        background: isActive ? 'rgba(139, 105, 20, 0.06)' : 'transparent',
+                        background: isActive ? 'rgba(105, 64, 60, 0.06)' : 'transparent',
                         fontWeight: isActive ? 600 : 400,
                         textDecoration: 'none',
                         transition: 'all 0.15s ease',
@@ -204,20 +345,35 @@ export default function AppLayout() {
               <div style={{ fontSize: 13, fontWeight: 500, color: 'var(--charcoal)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
                 {user?.fullName}
               </div>
-              <div style={{ fontSize: 10, color: 'var(--ash)', textTransform: 'uppercase', letterSpacing: '0.05em' }}>
-                {user?.role?.replace('_', ' ')}
+              <div style={{ fontSize: 10, color: isSuperAdmin ? 'var(--copper-bronze)' : 'var(--ash)', fontWeight: isSuperAdmin ? 700 : 400, textTransform: 'uppercase', letterSpacing: '0.05em' }}>
+                {isSuperAdmin ? 'SUPER ADMIN' : user?.role?.replace('_', ' ')}
               </div>
             </div>
-            <button
-              onClick={handleLogout}
-              style={{
-                background: 'none', border: 'none', cursor: 'pointer',
-                color: 'var(--ash)', padding: 4,
-              }}
-              title="Logout"
-            >
-              <LogOut size={16} />
-            </button>
+            {isShopFloorOperator ? (
+              <span
+                title="Tap your RFID card again to end shift & stop camera"
+                style={{
+                  display: 'inline-flex', alignItems: 'center', gap: 4,
+                  padding: '4px 8px', borderRadius: 6,
+                  background: 'rgba(180, 118, 68, 0.1)',
+                  color: 'var(--copper-bronze)',
+                  fontSize: 10, fontWeight: 600, flexShrink: 0,
+                }}
+              >
+                <Nfc size={12} /> RFID
+              </span>
+            ) : (
+              <button
+                onClick={handleLogout}
+                style={{
+                  background: 'none', border: 'none', cursor: 'pointer',
+                  color: 'var(--ash)', padding: 4,
+                }}
+                title="Sign Out (does not stop shop-floor camera)"
+              >
+                <LogOut size={16} />
+              </button>
+            )}
           </div>
         </div>
       </aside>
@@ -232,7 +388,42 @@ export default function AppLayout() {
           display: 'flex', alignItems: 'center', justifyContent: 'space-between',
           padding: '0 24px',
         }}>
-          <div style={{ display: 'flex', alignItems: 'center', gap: 16 }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
+            {shiftToast && (
+              <span style={{
+                padding: '6px 12px', borderRadius: 8,
+                background: 'rgba(30, 111, 78, 0.1)', border: '1px solid rgba(30, 111, 78, 0.25)',
+                color: '#1E6F4E', fontSize: 12, fontWeight: 500,
+              }}>
+                {shiftToast}
+              </span>
+            )}
+            {(isShopFloorOperator || isOnVisionStation) && (
+              <button
+                type="button"
+                onClick={handleResetStation}
+                disabled={resettingStation}
+                className="btn btn-secondary"
+                style={{
+                  display: 'inline-flex', alignItems: 'center', gap: 6,
+                  padding: '6px 12px', fontSize: 12, minHeight: 32,
+                }}
+                title="Reset camera & inspection cycle without ending active shift"
+              >
+                <RotateCcw size={13} />
+                {resettingStation ? 'Resetting...' : 'Reset Camera'}
+              </button>
+            )}
+            {isShopFloorOperator && (
+              <span style={{
+                display: 'inline-flex', alignItems: 'center', gap: 5,
+                padding: '5px 10px', borderRadius: 8,
+                background: 'rgba(180, 118, 68, 0.08)', border: '1px solid rgba(180, 118, 68, 0.2)',
+                color: 'var(--copper-bronze)', fontSize: 11, fontWeight: 600,
+              }}>
+                <Nfc size={13} /> Tap RFID to End Shift
+              </span>
+            )}
             <button
               onClick={toggleSidebar}
               style={{ background: 'none', border: 'none', cursor: 'pointer', color: 'var(--ash)', padding: 4 }}
@@ -243,14 +434,49 @@ export default function AppLayout() {
               {currentPageTitle}
             </h1>
           </div>
-          <div style={{ display: 'flex', alignItems: 'center', gap: 16 }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
+            {shiftToast && (
+              <span style={{
+                padding: '6px 12px', borderRadius: 8,
+                background: 'rgba(30, 111, 78, 0.1)', border: '1px solid rgba(30, 111, 78, 0.25)',
+                color: '#1E6F4E', fontSize: 12, fontWeight: 500,
+              }}>
+                {shiftToast}
+              </span>
+            )}
+            {(isShopFloorOperator || isOnVisionStation) && (
+              <button
+                type="button"
+                onClick={handleResetStation}
+                disabled={resettingStation}
+                className="btn btn-secondary"
+                style={{
+                  display: 'inline-flex', alignItems: 'center', gap: 6,
+                  padding: '6px 12px', fontSize: 12, minHeight: 32,
+                }}
+                title="Reset camera & inspection cycle without ending active shift"
+              >
+                <RotateCcw size={13} />
+                {resettingStation ? 'Resetting...' : 'Reset Camera'}
+              </button>
+            )}
+            {isShopFloorOperator && (
+              <span style={{
+                display: 'inline-flex', alignItems: 'center', gap: 5,
+                padding: '5px 10px', borderRadius: 8,
+                background: 'rgba(180, 118, 68, 0.08)', border: '1px solid rgba(180, 118, 68, 0.2)',
+                color: 'var(--copper-bronze)', fontSize: 11, fontWeight: 600,
+              }}>
+                <Nfc size={13} /> Tap RFID to End Shift
+              </span>
+            )}
 
             {/* Notification Bell */}
             <div ref={notifRef} style={{ position: 'relative' }}>
               <button 
                 onClick={() => setNotifOpen(!isNotifOpen)}
                 style={{
-                  background: isNotifOpen ? 'rgba(139,105,20,0.08)' : 'none',
+                  background: isNotifOpen ? 'rgba(105, 64, 60,0.08)' : 'none',
                   border: 'none', cursor: 'pointer',
                   color: isNotifOpen ? 'var(--copper-bronze)' : 'var(--ash)', 
                   position: 'relative', padding: 8, borderRadius: '50%',
@@ -277,7 +503,7 @@ export default function AppLayout() {
                 <div style={{
                   position: 'absolute', top: '100%', right: 0, marginTop: 8,
                   width: 360, background: 'white', borderRadius: 12,
-                  boxShadow: '0 12px 40px rgba(48,49,47,0.12), 0 4px 16px rgba(139,105,20,0.08)',
+                  boxShadow: '0 12px 40px rgba(48,49,47,0.12), 0 4px 16px rgba(105, 64, 60,0.08)',
                   border: '1px solid var(--silk)', zIndex: 100, overflow: 'hidden'
                 }}>
                   <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '16px 20px', borderBottom: '1px solid var(--silk)', background: 'var(--bone-white)' }}>
@@ -306,7 +532,7 @@ export default function AppLayout() {
                       notifications.map(notif => (
                         <div key={notif.id} onClick={() => markAsRead(notif.id)} style={{
                           padding: '16px 20px', borderBottom: '1px solid var(--silk)',
-                          background: notif.isRead ? 'white' : 'rgba(139,105,20,0.03)',
+                          background: notif.isRead ? 'white' : 'rgba(105, 64, 60,0.03)',
                           cursor: 'pointer', transition: 'background 0.2s',
                           position: 'relative'
                         }}>
@@ -314,7 +540,7 @@ export default function AppLayout() {
                           <div style={{ display: 'flex', gap: 12 }}>
                             <div style={{ 
                               width: 32, height: 32, borderRadius: 8, flexShrink: 0,
-                              background: notif.type === 'error' ? 'var(--status-rejected-bg)' : notif.type === 'success' ? 'var(--status-completed-bg)' : 'rgba(139,105,20,0.08)',
+                              background: notif.type === 'error' ? 'var(--status-rejected-bg)' : notif.type === 'success' ? 'var(--status-completed-bg)' : 'rgba(105, 64, 60,0.08)',
                               color: notif.type === 'error' ? 'var(--status-rejected)' : notif.type === 'success' ? 'var(--status-completed)' : 'var(--copper-bronze)',
                               display: 'flex', alignItems: 'center', justifyContent: 'center'
                             }}>
@@ -340,7 +566,7 @@ export default function AppLayout() {
 
             {/* Role Badge */}
             <span className="badge" style={{
-              background: 'rgba(139, 105, 20, 0.08)',
+              background: 'rgba(105, 64, 60, 0.08)',
               color: 'var(--copper-bronze)',
               fontSize: 10,
             }}>

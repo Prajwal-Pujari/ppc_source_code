@@ -2,6 +2,7 @@ package com.mes.factory.controller;
 
 import com.mes.factory.entity.postgres.ReportConfiguration;
 import com.mes.factory.repository.postgres.ReportConfigurationRepository;
+import com.mes.factory.repository.postgres.VisionSystemSetupRepository;
 import lombok.RequiredArgsConstructor;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.*;
@@ -14,6 +15,7 @@ import java.time.LocalDateTime;
 public class ReportConfigController {
 
     private final ReportConfigurationRepository repository;
+    private final VisionSystemSetupRepository setupRepository;
 
     @GetMapping
     public ResponseEntity<ReportConfiguration> get() {
@@ -32,6 +34,27 @@ public class ReportConfigController {
             config.setCompanyName("");
             config.setCompanyAddress("");
             repository.save(config);
+        }
+        // Auto-backfill from Customer Setup Portal if Report Config is still empty
+        if (config.getCompanyName() == null || config.getCompanyName().isBlank()) {
+            setupRepository.findById((short) 1).ifPresent(setup -> {
+                if (setup.getCompanyName() != null && !setup.getCompanyName().isBlank()) {
+                    config.setCompanyName(setup.getCompanyName());
+                    String addr = (setup.getPlantName() != null && !setup.getPlantName().isBlank()
+                            && setup.getPlantAddress() != null && !setup.getPlantAddress().isBlank())
+                            ? setup.getPlantName() + ", " + setup.getPlantAddress()
+                            : (setup.getPlantAddress() != null ? setup.getPlantAddress() : "");
+                    if (!addr.isBlank()) config.setCompanyAddress(addr);
+                    if (setup.getLogoBase64() != null && !setup.getLogoBase64().isBlank()) {
+                        config.setCustomerLogo(setup.getLogoBase64());
+                    }
+                    if (setup.getQmsDocNo() != null && !setup.getQmsDocNo().isBlank()) {
+                        config.setDocNo(setup.getQmsDocNo());
+                    }
+                    config.setUpdatedAt(LocalDateTime.now());
+                    repository.save(config);
+                }
+            });
         }
         return ResponseEntity.ok(config);
     }

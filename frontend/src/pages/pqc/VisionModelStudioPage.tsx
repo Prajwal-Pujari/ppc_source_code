@@ -35,7 +35,9 @@ import {
   getTrainingEngineUrl,
   setTrainingEngineUrl,
   fetchOpticalLive,
-  updateOpticalCameraConfig,
+  fetchQuadCamerasLive,
+  updateSlotCameraConfig,
+  autoAttachOpticalCameras,
   fetchDatasetStats,
   fetchDatasetSamples,
   captureDatasetSample,
@@ -71,7 +73,7 @@ const DATASET_CLASSES: DatasetClassDef[] = [
     label: 'Part Reference (Full-Frame)',
     subtitle: 'Full Sabre Housing views for cosine anti-spoof lock',
     recommended: 30,
-    accent: '#8B6914',
+    accent: '#69403C',
     isFullFrame: true,
   },
 ];
@@ -86,6 +88,8 @@ export default function VisionModelStudioPage() {
   const [trainUrlInput, setTrainUrlInput] = useState(getTrainingEngineUrl());
 
   // Live optical stream state
+  const [selectedCamera, setSelectedCamera] = useState<string>('CAM-1');
+  const [quadSlots, setQuadSlots] = useState<Record<string, OpticalLiveState>>({});
   const [live, setLive] = useState<OpticalLiveState | null>(null);
   const [cameraOnline, setCameraOnline] = useState(false);
   const [cropSize, setCropSize] = useState(960);
@@ -111,13 +115,22 @@ export default function VisionModelStudioPage() {
     setPageTitle('AI Model Studio');
   }, [setPageTitle]);
 
-  // Poll camera engine when on Dataset tab
+  // Poll camera engine when on Dataset tab (all 4 hub slots!)
   useEffect(() => {
     if (activeTab !== 'dataset') return;
     let mounted = true;
     const poll = async () => {
       try {
-        const data = await fetchOpticalLive(cameraUrl);
+        let data: OpticalLiveState;
+        try {
+          const quad = await fetchQuadCamerasLive(cameraUrl);
+          if (!mounted) return;
+          const slotMap = quad.slots || {};
+          setQuadSlots(slotMap);
+          data = slotMap[selectedCamera] || slotMap['CAM-1'] || (await fetchOpticalLive(cameraUrl));
+        } catch {
+          data = await fetchOpticalLive(cameraUrl);
+        }
         if (!mounted) return;
         setLive(data);
         setCameraOnline(true);
@@ -131,7 +144,7 @@ export default function VisionModelStudioPage() {
       mounted = false;
       clearInterval(t);
     };
-  }, [activeTab, cameraUrl]);
+  }, [activeTab, cameraUrl, selectedCamera]);
 
   const refreshDataset = useCallback(async () => {
     try {
@@ -172,10 +185,13 @@ export default function VisionModelStudioPage() {
     setCapturing(true);
     setStudioNotice(null);
     try {
-      const res = await captureDatasetSample({ class_name: selectedClass, count, interval_ms: 170 }, cameraUrl);
+      const res = await captureDatasetSample(
+        { class_name: selectedClass, count, interval_ms: 170, slot: selectedCamera },
+        cameraUrl
+      );
       setCounts(res.stats?.counts || {});
       await refreshDataset();
-      setStudioNotice({ type: 'ok', text: `Captured ${res.count} high-resolution sample(s) into "${selectedClass}".` });
+      setStudioNotice({ type: 'ok', text: `Captured ${res.count} high-resolution sample(s) from ${selectedCamera} into "${selectedClass}".` });
     } catch (err: any) {
       setStudioNotice({ type: 'err', text: err?.response?.data?.detail || err?.message || 'Capture failed.' });
     } finally {
@@ -213,9 +229,22 @@ export default function VisionModelStudioPage() {
   const handleCropResize = async (val: number) => {
     setCropSize(val);
     try {
-      await updateOpticalCameraConfig({ crop_box_size: val }, cameraUrl);
+      await updateSlotCameraConfig(selectedCamera, { crop_box_size: val }, cameraUrl);
     } catch {
       // ignore
+    }
+  };
+
+  const handleAutoAttachCamera = async () => {
+    setStudioNotice(null);
+    try {
+      const res = await autoAttachOpticalCameras(cameraUrl);
+      setStudioNotice({
+        type: (res.attached_count ?? 0) > 0 ? 'ok' : 'err',
+        text: res.message || `Detected ${res.bluefox_count} mvBlueFOX camera(s).`,
+      });
+    } catch {
+      setStudioNotice({ type: 'err', text: 'Vision engine offline — start vision_engine.py on port 8050.' });
     }
   };
 
@@ -423,6 +452,26 @@ export default function VisionModelStudioPage() {
                 engineUrl={cameraUrl}
                 live={live}
                 engineOnline={cameraOnline}
+                selectedCamera={selectedCamera}
+                onSelectCamera={setSelectedCamera}
+                cameraOptions={[
+                  {
+                    id: 'CAM-1',
+                    label: `CAM-1${quadSlots['CAM-1']?.camera?.serial ? ` (${quadSlots['CAM-1'].camera.serial})` : ''}${quadSlots['CAM-1']?.camera?.connected ? ' ●' : ''}`,
+                  },
+                  {
+                    id: 'CAM-2',
+                    label: `CAM-2${quadSlots['CAM-2']?.camera?.serial ? ` (${quadSlots['CAM-2'].camera.serial})` : ''}${quadSlots['CAM-2']?.camera?.connected ? ' ●' : ''}`,
+                  },
+                  {
+                    id: 'CAM-3',
+                    label: `CAM-3${quadSlots['CAM-3']?.camera?.serial ? ` (${quadSlots['CAM-3'].camera.serial})` : ''}${quadSlots['CAM-3']?.camera?.connected ? ' ●' : ''}`,
+                  },
+                  {
+                    id: 'CAM-4',
+                    label: `CAM-4${quadSlots['CAM-4']?.camera?.serial ? ` (${quadSlots['CAM-4'].camera.serial})` : ''}${quadSlots['CAM-4']?.camera?.connected ? ' ●' : ''}`,
+                  },
+                ]}
                 checkpointLabel={selectedDef.isFullFrame ? 'FULL-FRAME PART FINGERPRINT' : `CAPTURE ROI · ${selectedDef.label}`}
                 minHeight={480}
                 footerSlot={
@@ -437,7 +486,7 @@ export default function VisionModelStudioPage() {
                       step={40}
                       value={cropSize}
                       onChange={(e) => handleCropResize(Number(e.target.value))}
-                      style={{ width: 130, accentColor: '#D4B06A' }}
+                      style={{ width: 130, accentColor: '#C49590' }}
                     />
                     {[640, 960, 1280, 1600].map((preset) => (
                       <button
@@ -449,14 +498,31 @@ export default function VisionModelStudioPage() {
                           borderRadius: 5,
                           fontSize: 10,
                           cursor: 'pointer',
-                          border: cropSize === preset ? '1px solid #D4B06A' : '1px solid rgba(255,255,255,0.14)',
-                          background: cropSize === preset ? 'rgba(212, 176, 106, 0.22)' : 'rgba(255,255,255,0.05)',
+                          border: cropSize === preset ? '1px solid #C49590' : '1px solid rgba(255,255,255,0.14)',
+                          background: cropSize === preset ? 'rgba(196, 149, 144, 0.22)' : 'rgba(255,255,255,0.05)',
                           color: cropSize === preset ? '#F5F2ED' : '#A9A297',
                         }}
                       >
                         {preset}
                       </button>
                     ))}
+                    <button
+                      type="button"
+                      onClick={handleAutoAttachCamera}
+                      className="font-mono"
+                      title="Detect newly plugged-in mvBlueFOX cameras and attach automatically"
+                      style={{
+                        padding: '3px 9px',
+                        borderRadius: 5,
+                        fontSize: 10,
+                        cursor: 'pointer',
+                        border: '1px solid rgba(196, 149, 144, 0.5)',
+                        background: 'rgba(105, 64, 60, 0.35)',
+                        color: '#F5F2ED',
+                      }}
+                    >
+                      Detect Camera
+                    </button>
                   </div>
                 }
               />
@@ -851,7 +917,7 @@ export default function VisionModelStudioPage() {
                     <YAxis tick={{ fontSize: 11, fill: '#8C857D' }} />
                     <Tooltip />
                     <Legend />
-                    <Line type="monotone" dataKey="trainLoss" name="Train Loss" stroke="#8B6914" strokeWidth={2} dot={false} />
+                    <Line type="monotone" dataKey="trainLoss" name="Train Loss" stroke="#69403C" strokeWidth={2} dot={false} />
                     <Line type="monotone" dataKey="valLoss" name="Val Loss" stroke="#8B3A3A" strokeWidth={2} dot={{ r: 3 }} />
                   </LineChart>
                 </ResponsiveContainer>

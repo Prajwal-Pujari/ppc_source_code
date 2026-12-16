@@ -8,10 +8,10 @@ import { FileText, Search, Filter, AlertTriangle, CheckCircle, Clock, LayoutGrid
 type ViewMode = 'cards' | 'table';
 
 const css = `
-  .gradient-copper{background:linear-gradient(135deg,#8B6914,#6F5100)}
-  .ambient-shadow{box-shadow:0 4px 20px 0 rgba(139,105,20,.04),0 12px 40px 0 rgba(48,49,47,.08)}
-  .progress-bar-bg { background: rgba(139,105,20,0.1); border-radius: 999px; height: 8px; width: 100%; overflow: hidden; }
-  .progress-bar-fill { background: #8B6914; height: 100%; transition: width 0.3s ease; }
+  .gradient-copper{background:linear-gradient(135deg, #69403C, #4D2B28)}
+  .ambient-shadow{box-shadow:0 4px 20px 0 rgba(105, 64, 60,.04),0 12px 40px 0 rgba(48,49,47,.08)}
+  .progress-bar-bg { background: rgba(105, 64, 60,0.1); border-radius: 999px; height: 8px; width: 100%; overflow: hidden; }
+  .progress-bar-fill { background: #69403C; height: 100%; transition: width 0.3s ease; }
   .progress-bar-fill.late { background: #DC2626; }
   .progress-bar-fill.risk { background: #D97706; }
   .progress-bar-fill.ontime { background: #059669; }
@@ -207,10 +207,10 @@ export default function ProductionPlanningPage() {
         
         {/* View Toggle */}
         <div style={{ display: 'flex', background: 'white', borderRadius: 10, padding: 4, border: '1px solid var(--silk)' }}>
-          <button onClick={() => setViewMode('cards')} style={{ padding: '8px 16px', borderRadius: 6, display: 'flex', alignItems: 'center', gap: 8, background: viewMode === 'cards' ? 'rgba(139,105,20,0.1)' : 'transparent', color: viewMode === 'cards' ? '#6F5100' : '#807665', fontWeight: 600, fontSize: 13, cursor: 'pointer', border: 'none' }}>
+          <button onClick={() => setViewMode('cards')} style={{ padding: '8px 16px', borderRadius: 6, display: 'flex', alignItems: 'center', gap: 8, background: viewMode === 'cards' ? 'rgba(105, 64, 60,0.1)' : 'transparent', color: viewMode === 'cards' ? '#69403C' : '#807665', fontWeight: 600, fontSize: 13, cursor: 'pointer', border: 'none' }}>
             <LayoutGrid size={16} /> Cards
           </button>
-          <button onClick={() => setViewMode('table')} style={{ padding: '8px 16px', borderRadius: 6, display: 'flex', alignItems: 'center', gap: 8, background: viewMode === 'table' ? 'rgba(139,105,20,0.1)' : 'transparent', color: viewMode === 'table' ? '#6F5100' : '#807665', fontWeight: 600, fontSize: 13, cursor: 'pointer', border: 'none' }}>
+          <button onClick={() => setViewMode('table')} style={{ padding: '8px 16px', borderRadius: 6, display: 'flex', alignItems: 'center', gap: 8, background: viewMode === 'table' ? 'rgba(105, 64, 60,0.1)' : 'transparent', color: viewMode === 'table' ? '#69403C' : '#807665', fontWeight: 600, fontSize: 13, cursor: 'pointer', border: 'none' }}>
             <TableIcon size={16} /> Table
           </button>
         </div>
@@ -235,8 +235,8 @@ export default function ProductionPlanningPage() {
               {/* Card Header (Clickable) */}
               <div onClick={() => togglePO(group.poId)} style={{ padding: '20px 24px', display: 'flex', justifyContent: 'space-between', alignItems: 'center', cursor: 'pointer', userSelect: 'none', background: expandedPOs[group.poId] ? '#FAFAFA' : 'white', borderBottom: expandedPOs[group.poId] ? '1px solid #D1C5B233' : 'none' }}>
                 <div style={{ display: 'flex', gap: 20, alignItems: 'center', flex: 1 }}>
-                  <div style={{ width: 44, height: 44, borderRadius: 12, background: 'rgba(139,105,20,0.1)', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
-                    <FileText size={20} color="#8B6914" />
+                  <div style={{ width: 44, height: 44, borderRadius: 12, background: 'rgba(105, 64, 60,0.1)', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
+                    <FileText size={20} color="#69403C" />
                   </div>
                   <div>
                     <h3 style={{ margin: 0, fontSize: 16, fontWeight: 700, color: '#1B1C1A' }}>{group.poNumber}</h3>

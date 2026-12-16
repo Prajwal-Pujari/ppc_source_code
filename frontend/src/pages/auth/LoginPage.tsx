@@ -3,8 +3,10 @@ import { useNavigate } from 'react-router-dom';
 import { useForm } from 'react-hook-form';
 import { zodResolver } from '@hookform/resolvers/zod';
 import { z } from 'zod';
-import { loginApi, badgeLoginApi } from '@/api/auth.api';
+import { loginApi, badgeLoginApi, getSetupStatusApi } from '@/api/auth.api';
+import { startCameraEngine } from '@/api/vision.api';
 import { useAuthStore } from '@/store/authStore';
+import { getDefaultLandingPath } from '@/lib/sidebarPermissions';
 import { Shield, Eye, EyeOff, Nfc } from 'lucide-react';
 
 const loginSchema = z.object({
@@ -22,6 +24,29 @@ export default function LoginPage() {
   const [showPassword, setShowPassword] = useState(false);
   const [badgeUid, setBadgeUid] = useState('');
   const [badgeLoading, setBadgeLoading] = useState(false);
+  const [customerLabel, setCustomerLabel] = useState('');
+
+  useEffect(() => {
+    let active = true;
+    getSetupStatusApi()
+      .then((res) => {
+        if (!active || !res.success || !res.data) return;
+        if (res.data.setupCompleted === false) {
+          navigate('/setup', { replace: true });
+          return;
+        }
+        if (res.data.companyName) {
+          const label = res.data.plantName
+            ? `${res.data.companyName} — ${res.data.plantName}`
+            : res.data.companyName;
+          setCustomerLabel(label);
+        }
+      })
+      .catch(() => {
+        // Keep login accessible if status check is temporarily unreachable
+      });
+    return () => { active = false; };
+  }, [navigate]);
 
   const { register, handleSubmit, setValue, formState: { errors } } = useForm<LoginForm>({
     resolver: zodResolver(loginSchema),
@@ -37,22 +62,26 @@ export default function LoginPage() {
       const res = await badgeLoginApi(uid, 'STATION-1');
       if (res.success && res.data) {
         const u = res.data.user;
-        setAuth(
-          {
-            id: u.id,
-            username: u.username,
-            fullName: u.fullName,
-            role: u.role,
-            employeeCode: u.employeeCode,
-            factoryId: u.factoryId,
-            isCalibrationWorker: u.calibrationWorker || u.isCalibrationWorker || false,
-          },
-          res.data.accessToken,
-          res.data.refreshToken
-        );
-        // Shop-floor operators & quality inspectors open directly into the 24/7 Quad Camera Display
+        const userPayload = {
+          id: u.id,
+          username: u.username,
+          fullName: u.fullName,
+          email: u.email ?? null,
+          role: u.role,
+          employeeCode: u.employeeCode,
+          factoryId: u.factoryId,
+          isCalibrationWorker: u.calibrationWorker || u.isCalibrationWorker || false,
+          isSuperAdmin: Boolean(u.isSuperAdmin || u.superAdmin),
+          allowedSidebarPaths: u.allowedSidebarPaths ?? null,
+          signatureUrl: u.signatureUrl,
+        };
+        setAuth(userPayload, res.data.accessToken, res.data.refreshToken);
+        // Shop-floor operators & quality inspectors activate the camera & open the 24/7 Quad Camera Display
         const isShopFloor = u.role === 'WORKER' || u.role === 'QUALITY_INSPECTOR';
-        navigate(isShopFloor ? '/pqc/vision-floor' : '/pqc/vision-intelligence');
+        if (isShopFloor) {
+          void startCameraEngine();
+        }
+        navigate(isShopFloor ? '/pqc/vision-floor' : getDefaultLandingPath(userPayload));
       }
     } catch (err: any) {
       setError(err.response?.data?.message || err.response?.data?.error || 'Unrecognized RFID / NFC card. Register it in Users first.');
@@ -109,20 +138,22 @@ export default function LoginPage() {
     try {
       const res = await loginApi(data.username, data.password);
       if (res.success && res.data) {
-        setAuth(
-          {
-            id: res.data.user.id,
-            username: res.data.user.username,
-            fullName: res.data.user.fullName,
-            role: res.data.user.role,
-            employeeCode: res.data.user.employeeCode,
-            factoryId: res.data.user.factoryId,
-            isCalibrationWorker: res.data.user.calibrationWorker || res.data.user.isCalibrationWorker || false,
-          },
-          res.data.accessToken,
-          res.data.refreshToken
-        );
-        navigate(res.data.user.role === 'WORKER' ? '/pqc/auto-vision-inspection' : '/pqc/vision-intelligence');
+        const u = res.data.user;
+        const userPayload = {
+          id: u.id,
+          username: u.username,
+          fullName: u.fullName,
+          email: u.email ?? null,
+          role: u.role,
+          employeeCode: u.employeeCode,
+          factoryId: u.factoryId,
+          isCalibrationWorker: u.calibrationWorker || u.isCalibrationWorker || false,
+          isSuperAdmin: Boolean(u.isSuperAdmin || u.superAdmin),
+          allowedSidebarPaths: u.allowedSidebarPaths ?? null,
+          signatureUrl: u.signatureUrl,
+        };
+        setAuth(userPayload, res.data.accessToken, res.data.refreshToken);
+        navigate(getDefaultLandingPath(userPayload));
       }
     } catch (err: any) {
       setError(err.response?.data?.message || 'Login failed. Please check credentials.');
@@ -154,7 +185,7 @@ export default function LoginPage() {
             AQS-Vision System
           </h1>
           <p style={{ fontSize: 13, color: 'var(--ash)', marginTop: 4 }}>
-            Industrial AI Optical Inspection
+            {customerLabel || 'Industrial AI Optical Inspection'}
           </p>
         </div>
 
@@ -291,22 +322,22 @@ export default function LoginPage() {
                     <stop offset="100%" stopColor="#E6DCCB" />
                   </linearGradient>
                   <linearGradient id="goldChip" x1="0" y1="0" x2="1" y2="1">
-                    <stop offset="0%" stopColor="#F2D48F" />
-                    <stop offset="50%" stopColor="#C89F46" />
-                    <stop offset="100%" stopColor="#8B6914" />
+                    <stop offset="0%" stopColor="#D9B4B0" />
+                    <stop offset="50%" stopColor="#9E6E69" />
+                    <stop offset="100%" stopColor="#69403C" />
                   </linearGradient>
-                  <linearGradient id="skinTone" x1="145" y1="18" x2="225" y2="70" gradientUnits="userSpaceOnUse">
-                    <stop offset="0%" stopColor="#E7B792" />
-                    <stop offset="60%" stopColor="#D69F76" />
-                    <stop offset="100%" stopColor="#BA8159" />
+                  <linearGradient id="skinTone" x1="142" y1="22" x2="220" y2="56" gradientUnits="userSpaceOnUse">
+                    <stop offset="0%" stopColor="#FFFFFF" />
+                    <stop offset="55%" stopColor="#ECE9E2" />
+                    <stop offset="100%" stopColor="#CFCBC2" />
                   </linearGradient>
-                  <linearGradient id="skinShadow" x1="140" y1="30" x2="215" y2="75" gradientUnits="userSpaceOnUse">
-                    <stop offset="0%" stopColor="#C98F67" />
-                    <stop offset="100%" stopColor="#9E6A46" />
+                  <linearGradient id="skinShadow" x1="146" y1="44" x2="193" y2="63" gradientUnits="userSpaceOnUse">
+                    <stop offset="0%" stopColor="#35322E" />
+                    <stop offset="100%" stopColor="#141311" />
                   </linearGradient>
-                  <linearGradient id="sleeveGrad" x1="195" y1="12" x2="255" y2="55" gradientUnits="userSpaceOnUse">
-                    <stop offset="0%" stopColor="#2F2B27" />
-                    <stop offset="100%" stopColor="#171513" />
+                  <linearGradient id="sleeveGrad" x1="208" y1="12" x2="258" y2="48" gradientUnits="userSpaceOnUse">
+                    <stop offset="0%" stopColor="#262421" />
+                    <stop offset="100%" stopColor="#0E0D0C" />
                   </linearGradient>
                   <filter id="softGlow" x="-40%" y="-40%" width="180%" height="180%">
                     <feGaussianBlur stdDeviation="2.5" result="blur" />
@@ -356,74 +387,103 @@ export default function LoginPage() {
 
                 {/* 3D Isometric Pulsing RF Rings on Sensor Surface */}
                 <g className="rfid-wave-anim">
-                  <ellipse cx="114" cy="82" rx="28" ry="10" stroke="#D4B06A" strokeWidth="1.4" strokeDasharray="4 3" />
-                  <ellipse cx="114" cy="82" rx="44" ry="15" stroke="#8B6914" strokeWidth="1.2" opacity="0.75" />
+                  <ellipse cx="114" cy="82" rx="28" ry="10" stroke="#C49590" strokeWidth="1.4" strokeDasharray="4 3" />
+                  <ellipse cx="114" cy="82" rx="44" ry="15" stroke="#69403C" strokeWidth="1.2" opacity="0.75" />
                 </g>
 
                 {/* Contactless Waves Symbol on Pad */}
-                <path d="M107 82 C110 79.5, 118 79.5, 121 82" stroke="#D4B06A" strokeWidth="1.3" strokeLinecap="round" opacity="0.7" />
-                <path d="M103 84.5 C108 81, 120 81, 125 84.5" stroke="#D4B06A" strokeWidth="1.1" strokeLinecap="round" opacity="0.45" />
+                <path d="M107 82 C110 79.5, 118 79.5, 121 82" stroke="#C49590" strokeWidth="1.3" strokeLinecap="round" opacity="0.7" />
+                <path d="M103 84.5 C108 81, 120 81, 125 84.5" stroke="#C49590" strokeWidth="1.1" strokeLinecap="round" opacity="0.45" />
 
-                {/* Glowing 3D Status LED on Front Bevel */}
-                <ellipse className="rfid-led-anim" cx="148" cy="90" rx="3.4" ry="1.8" fill="#8C857D" filter="url(#softGlow)" />
+                {/* Glowing 3D Status LED on Front Bevel (Red when hand away -> Green when hand close) */}
+                <ellipse className="rfid-led-anim" cx="148" cy="90" rx="3.8" ry="2" fill="#EF4444" filter="url(#softGlow)" />
 
                 {/* Dynamic Cast Shadow of Floating Card + Hand on Reader Pad */}
                 <ellipse className="rfid-shadow-3d" cx="116" cy="83" rx="38" ry="12" fill="#000000" />
 
                 {/* 3D Floating & Tapping Hand Holding Isometric Employee RFID Card */}
                 <g className="rfid-card-3d">
-                  {/* Supporting fingers curled underneath the right edge of the card */}
+                  {/* Index & middle fingers tucked naturally underneath the right edge of the card (Monochrome Ink) */}
                   <path
-                    d="M148 56 C154 61, 165 61, 174 58 C184 55, 193 48, 200 41 L194 31 L148 48 Z"
+                    d="M146 57 C152 62, 162 63, 172 60 C180 57.5, 187 53, 193 48 L184 41 L148 53 Z"
                     fill="url(#skinShadow)"
+                    stroke="#141311"
+                    strokeWidth="1"
+                  />
+                  <path
+                    d="M156 60.5 C163 62.5, 173 61.5, 182 57.5"
+                    stroke="#6B665E"
+                    strokeWidth="0.9"
+                    strokeLinecap="round"
+                    opacity="0.7"
                   />
 
                   {/* Card 3D Edge Thickness */}
-                  <path d="M68 51 L122 70 L168 53 L168 50 L122 67 L68 48 Z" fill="#B79348" />
+                  <path d="M68 51 L122 70 L168 53 L168 50 L122 67 L68 48 Z" fill="#855854" />
                   {/* Card Top Surface */}
                   <path
                     d="M114 31 L168 50 L122 67 L68 48 Z"
                     fill="url(#cardFace)"
-                    stroke="#8B6914"
+                    stroke="#69403C"
                     strokeWidth="1.3"
                   />
                   {/* Metallic Copper Header Band on Card */}
-                  <path d="M114 31 L168 50 L159 53.5 L105 34.5 Z" fill="#8B6914" />
+                  <path d="M114 31 L168 50 L159 53.5 L105 34.5 Z" fill="#69403C" />
                   {/* Metallic Gold Smart Chip */}
-                  <path d="M93 44 L105 48.2 L97 51.5 L85 47.3 Z" fill="url(#goldChip)" stroke="#8B6914" strokeWidth="0.7" />
+                  <path d="M93 44 L105 48.2 L97 51.5 L85 47.3 Z" fill="url(#goldChip)" stroke="#69403C" strokeWidth="0.7" />
                   {/* Embossed Text Lines in Isometric Perspective */}
                   <path d="M112 46 L141 56" stroke="#1C1A18" strokeWidth="2.4" strokeLinecap="round" opacity="0.78" />
                   <path d="M106 50 L130 58.4" stroke="#8C857D" strokeWidth="1.8" strokeLinecap="round" opacity="0.7" />
                   {/* Specular Gloss Highlight */}
                   <path d="M100 36 L128 45.5 L120 48.5 L92 39 Z" fill="#FFFFFF" opacity="0.32" />
 
-                  {/* Hand Palm, Wrist & Thumb gripping top-right of the card */}
+                  {/* Architectural Black & White Monochrome Hand gripping top-right corner of the card */}
                   <path
-                    d="M150 40 C158 35, 169 32, 180 30 L210 20 L220 44 L192 52 C180 56, 169 57, 159 54 C153 52, 149 48, 148 44 C147.5 42, 148.5 41, 150 40 Z"
+                    d="M214 25 L184 31 C174 33, 165 36, 158 40 L144 45.5 C139.5 47.3, 139.5 51.4, 143.8 52.8 C148 54.2, 155 52.2, 162 49.4 L169 46.8 C172 49.5, 177.5 51.2, 184 50.2 C192 49, 200 45.5, 222 41 Z"
                     fill="url(#skinTone)"
-                    stroke="#A7704B"
-                    strokeWidth="0.9"
+                    stroke="#1C1A18"
+                    strokeWidth="1.25"
+                    strokeLinejoin="round"
                   />
-                  {/* Thumb resting neatly on the card face */}
+                  {/* Crisp editorial knuckle & palm linework */}
                   <path
-                    d="M167 36 C158 38, 146 41, 139 44.5 C135.5 46.2, 135 49.5, 138 51.2 C141.5 53, 150 51.5, 158 48.5 C164 46.2, 169 44, 173 41"
-                    fill="url(#skinTone)"
-                    stroke="#A7704B"
-                    strokeWidth="0.9"
-                    strokeLinecap="round"
-                  />
-                  {/* Subtle thumbnail highlight */}
-                  <ellipse cx="141.5" cy="47.2" rx="3.4" ry="2" transform="rotate(-18 141.5 47.2)" fill="#F5D3B8" opacity="0.7" />
-
-                  {/* Smart Industrial Uniform Cuff / Sleeve */}
-                  <path
-                    d="M202 18 L244 6 L254 34 L213 48 Z"
-                    fill="url(#sleeveGrad)"
-                    stroke="#4A443E"
+                    d="M159 42.5 C161.5 44.5, 163 46.5, 164 48.2"
+                    stroke="#1C1A18"
                     strokeWidth="1"
+                    strokeLinecap="round"
+                    opacity="0.55"
                   />
-                  {/* Copper Cuff Piping */}
-                  <path d="M202 18 L213 48" stroke="#D4B06A" strokeWidth="2.4" strokeLinecap="round" />
+                  <path
+                    d="M175 36.5 C182 35, 191 33.5, 201 31.5"
+                    stroke="#FFFFFF"
+                    strokeWidth="1.1"
+                    strokeLinecap="round"
+                    opacity="0.85"
+                  />
+                  {/* Minimal monochrome nail detail */}
+                  <ellipse
+                    cx="145.2"
+                    cy="48.8"
+                    rx="3.3"
+                    ry="1.8"
+                    transform="rotate(-18 145.2 48.8)"
+                    fill="#FFFFFF"
+                    stroke="#1C1A18"
+                    strokeWidth="0.7"
+                    opacity="0.9"
+                  />
+
+                  {/* Tailored Obsidian Cuff / Sleeve with Copper-Bronze Piping */}
+                  <path
+                    d="M209 21 L254 11 L260 36 L216 47 Z"
+                    fill="url(#sleeveGrad)"
+                    stroke="#141311"
+                    strokeWidth="1.2"
+                    strokeLinejoin="round"
+                  />
+                  {/* Subtle ivory shirt collar peek + copper cuff piping */}
+                  <path d="M206.5 22 L213.5 47.5" stroke="#FFFFFF" strokeWidth="1.4" strokeLinecap="round" opacity="0.9" />
+                  <path d="M209 21 L216 47" stroke="#9E6E69" strokeWidth="2.2" strokeLinecap="round" />
                 </g>
               </svg>
             </div>
@@ -448,15 +508,8 @@ export default function LoginPage() {
                 {badgeLoading ? '...' : 'Tap In'}
               </button>
             </div>
-            <div style={{ fontSize: 10, color: 'var(--ash)', marginTop: 6, textAlign: 'center' }}>
-              Shop-floor employees open directly into the Quad Camera Display (±30 min shift grace).
-            </div>
           </div>
         </form>
-
-        <p style={{ textAlign: 'center', fontSize: 11, color: 'var(--dust)', marginTop: 22 }}>
-          Default: admin / Admin@123
-        </p>
       </div>
     </div>
   );

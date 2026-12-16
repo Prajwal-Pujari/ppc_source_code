@@ -184,8 +184,8 @@ export default function CompletedTasksPage() {
 
                             {/* Remarks & Measurement */}
                             {task.qualityParams?.measuredValue && (
-                              <div style={{ background: 'rgba(139,105,20,0.04)', border: '1px solid rgba(139,105,20,0.12)', borderRadius: 8, padding: '10px 14px', fontSize: 13 }}>
-                                <span style={{ fontWeight: 600, color: '#6F5100', marginRight: 8 }}>Measurement:</span>
+                              <div style={{ background: 'rgba(105, 64, 60,0.04)', border: '1px solid rgba(105, 64, 60,0.12)', borderRadius: 8, padding: '10px 14px', fontSize: 13 }}>
+                                <span style={{ fontWeight: 600, color: '#69403C', marginRight: 8 }}>Measurement:</span>
                                 <span className="font-mono">{task.qualityParams.measuredValue}</span>
                               </div>
                             )}
@@ -197,7 +197,7 @@ export default function CompletedTasksPage() {
                             )}
 
                             <button onClick={() => navigate(`/job-cards/${task.gauge?.id}`)}
-                              style={{ alignSelf: 'flex-start', background: 'none', border: '1px solid var(--silk)', borderRadius: 8, padding: '6px 14px', cursor: 'pointer', fontSize: 12, color: '#6F5100', fontWeight: 500 }}>
+                              style={{ alignSelf: 'flex-start', background: 'none', border: '1px solid var(--silk)', borderRadius: 8, padding: '6px 14px', cursor: 'pointer', fontSize: 12, color: '#69403C', fontWeight: 500 }}>
                               View Full Job Card →
                             </button>
                           </div>

@@ -350,7 +350,7 @@ export default function CalibrationReportPage() {
 function SectionTitle({ text }: { text: string }) {
   return (
     <div style={{ padding: '8px 16px', background: 'linear-gradient(135deg, #F5F2ED 0%, #EEE9E1 100%)', borderBottom: '1px solid #D4CCBF' }}>
-      <span style={{ fontSize: 10, fontWeight: 700, color: '#8B6914', textTransform: 'uppercase', letterSpacing: '0.15em' }}>{text}</span>
+      <span style={{ fontSize: 10, fontWeight: 700, color: '#69403C', textTransform: 'uppercase', letterSpacing: '0.15em' }}>{text}</span>
     </div>
   );
 }

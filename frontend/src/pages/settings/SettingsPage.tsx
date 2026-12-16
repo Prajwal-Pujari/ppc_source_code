@@ -1,4 +1,5 @@
 import React, { useState, useEffect } from 'react';
+import { Link } from 'react-router-dom';
 import {
   Settings,
   Plus,
@@ -24,8 +25,13 @@ import {
   Upload,
   ShieldAlert,
   Clock,
+  Users,
+  Check,
 } from 'lucide-react';
 import { useAuthStore } from '@/store/authStore';
+import { getUsersApi } from '@/api/users.api';
+import type { User } from '@/types/domain.types';
+import { isSuperAdminUser } from '@/lib/sidebarPermissions';
 import { reportConfigApi, type ReportConfig } from '@/api/reportConfig.api';
 import {
   getVisionEmailSettings,
@@ -111,6 +117,8 @@ export default function SettingsPage() {
   const [savingEmail, setSavingEmail] = useState(false);
   const [testingEmail, setTestingEmail] = useState(false);
   const [emailNotice, setEmailNotice] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
+  const [directoryUsers, setDirectoryUsers] = useState<User[]>([]);
+  const [showAllDirectoryUsers, setShowAllDirectoryUsers] = useState(false);
 
   // ── Backup Folder & Archive Facility State ──
   const [backupCfg, setBackupCfg] = useState<VisionBackupSettingsDto>({
@@ -147,7 +155,50 @@ export default function SettingsPage() {
       .catch(() => {});
     fetchBackupData();
     getVisionShifts().then(setShifts).catch(() => {});
+    getUsersApi()
+      .then((res) => setDirectoryUsers(res.data || []))
+      .catch(() => {});
   }, []);
+
+  const parseRecipientList = (raw: string): string[] =>
+    raw
+      .split(/[,;\n]/)
+      .map((s) => s.trim())
+      .filter(Boolean);
+
+  const selectedRecipientSet = new Set(parseRecipientList(emailCfg.recipientEmails).map((e) => e.toLowerCase()));
+
+  const higherAuthorityUsers = directoryUsers.filter(
+    (u) => u.role === 'ADMIN' || u.role === 'SUPERVISOR' || u.role === 'QUALITY_INSPECTOR' || isSuperAdminUser(u)
+  );
+  const visiblePickerUsers = showAllDirectoryUsers ? directoryUsers : higherAuthorityUsers;
+  const selectableUsersWithEmail = visiblePickerUsers.filter((u) => Boolean(u.email && u.email.trim()));
+  const missingEmailAuthorities = higherAuthorityUsers.filter((u) => !u.email || !u.email.trim());
+
+  const toggleRecipientEmail = (email: string) => {
+    const clean = email.trim();
+    if (!clean) return;
+    const current = parseRecipientList(emailCfg.recipientEmails);
+    const exists = current.some((e) => e.toLowerCase() === clean.toLowerCase());
+    const next = exists
+      ? current.filter((e) => e.toLowerCase() !== clean.toLowerCase())
+      : [...current, clean];
+    setEmailCfg({ ...emailCfg, recipientEmails: next.join(', ') });
+  };
+
+  const selectAllAuthorities = () => {
+    const current = parseRecipientList(emailCfg.recipientEmails);
+    const seen = new Set(current.map((e) => e.toLowerCase()));
+    const next = [...current];
+    for (const u of selectableUsersWithEmail) {
+      const em = (u.email || '').trim();
+      if (em && !seen.has(em.toLowerCase())) {
+        seen.add(em.toLowerCase());
+        next.push(em);
+      }
+    }
+    setEmailCfg({ ...emailCfg, recipientEmails: next.join(', ') });
+  };
 
   const handleAddShift = async () => {
     if (!newShift.shiftName.trim() || !newShift.startTime || !newShift.endTime) return;
@@ -861,7 +912,7 @@ export default function SettingsPage() {
               padding: '6px 14px',
               borderRadius: 6,
               border: 'none',
-              background: currentTab === 'backup' ? 'var(--copper-bronze, #8B6914)' : 'transparent',
+              background: currentTab === 'backup' ? 'var(--copper-bronze, #69403C)' : 'transparent',
               color: currentTab === 'backup' ? '#FFFFFF' : 'var(--slate, #4A4540)',
               fontWeight: currentTab === 'backup' ? 700 : 500,
               fontSize: 12,
@@ -869,7 +920,7 @@ export default function SettingsPage() {
               display: 'flex',
               alignItems: 'center',
               gap: 6,
-              boxShadow: currentTab === 'backup' ? '0 1px 3px rgba(139, 105, 20, 0.25)' : 'none',
+              boxShadow: currentTab === 'backup' ? '0 1px 3px rgba(105, 64, 60, 0.25)' : 'none',
               transition: 'all 0.15s ease',
             }}
           >
@@ -1184,8 +1235,131 @@ export default function SettingsPage() {
                 </div>
 
                 <div>
-                  <label style={{ display: 'block', fontSize: 12, fontWeight: 600, color: 'var(--charcoal)', marginBottom: 6 }}>
-                    Higher Authority Escalation Recipients (comma-separated) *
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 8, marginBottom: 8 }}>
+                    <label style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 12, fontWeight: 600, color: 'var(--charcoal)', margin: 0 }}>
+                      <Users size={14} color="var(--copper-bronze)" />
+                      Select Higher Authorities Directly (from Users)
+                    </label>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                      <button
+                        type="button"
+                        className="btn btn-secondary"
+                        style={{ minHeight: 26, padding: '0 8px', fontSize: 10.5 }}
+                        onClick={() => setShowAllDirectoryUsers((v) => !v)}
+                      >
+                        {showAllDirectoryUsers ? 'Authorities Only' : 'Show All Users'}
+                      </button>
+                      {selectableUsersWithEmail.length > 0 && (
+                        <button
+                          type="button"
+                          className="btn btn-secondary"
+                          style={{ minHeight: 26, padding: '0 8px', fontSize: 10.5 }}
+                          onClick={selectAllAuthorities}
+                        >
+                          Select All ({selectableUsersWithEmail.length})
+                        </button>
+                      )}
+                      {emailCfg.recipientEmails.trim() && (
+                        <button
+                          type="button"
+                          className="btn btn-secondary"
+                          style={{ minHeight: 26, padding: '0 8px', fontSize: 10.5 }}
+                          onClick={() => setEmailCfg({ ...emailCfg, recipientEmails: '' })}
+                        >
+                          Clear
+                        </button>
+                      )}
+                    </div>
+                  </div>
+
+                  {/* Direct 1-Click Higher Authority Cards */}
+                  <div
+                    style={{
+                      padding: 10,
+                      borderRadius: 10,
+                      background: 'var(--bone-white)',
+                      border: '1px solid var(--silk)',
+                      marginBottom: 10,
+                    }}
+                  >
+                    {selectableUsersWithEmail.length === 0 ? (
+                      <div style={{ fontSize: 12, color: 'var(--slate)', padding: '6px 4px' }}>
+                        No Higher Authority emails saved yet. Add emails in{' '}
+                        <Link to="/settings/users" style={{ color: 'var(--copper-bronze)', fontWeight: 600 }}>
+                          Users → Edit &amp; Sidebar Access
+                        </Link>{' '}
+                        to select them with 1 click.
+                      </div>
+                    ) : (
+                      <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8 }}>
+                        {selectableUsersWithEmail.map((u) => {
+                          const em = (u.email || '').trim();
+                          const isSelected = selectedRecipientSet.has(em.toLowerCase());
+                          const isSuper = isSuperAdminUser(u);
+                          return (
+                            <button
+                              key={u.id}
+                              type="button"
+                              onClick={() => toggleRecipientEmail(em)}
+                              style={{
+                                display: 'inline-flex',
+                                alignItems: 'center',
+                                gap: 8,
+                                padding: '7px 11px',
+                                borderRadius: 8,
+                                border: `1px solid ${isSelected ? 'var(--copper-bronze)' : 'var(--silk)'}`,
+                                background: isSelected ? 'rgba(105, 64, 60, 0.10)' : '#FFFFFF',
+                                color: 'var(--charcoal)',
+                                cursor: 'pointer',
+                                textAlign: 'left',
+                                transition: 'all 0.15s ease',
+                              }}
+                            >
+                              <span
+                                style={{
+                                  width: 16,
+                                  height: 16,
+                                  borderRadius: 4,
+                                  background: isSelected ? 'var(--copper-bronze)' : 'transparent',
+                                  border: `1.5px solid ${isSelected ? 'var(--copper-bronze)' : 'var(--stone)'}`,
+                                  display: 'inline-flex',
+                                  alignItems: 'center',
+                                  justifyContent: 'center',
+                                  flexShrink: 0,
+                                }}
+                              >
+                                {isSelected && <Check size={11} color="#fff" strokeWidth={3} />}
+                              </span>
+                              <span>
+                                <span style={{ display: 'block', fontSize: 12, fontWeight: 600, lineHeight: 1.2 }}>
+                                  {u.fullName}{' '}
+                                  <span style={{ fontSize: 9.5, fontWeight: 700, color: 'var(--copper-bronze)', textTransform: 'uppercase' }}>
+                                    · {isSuper ? 'Super Admin' : u.role.replace('_', ' ')}
+                                  </span>
+                                </span>
+                                <span className="font-mono" style={{ display: 'block', fontSize: 10.5, color: 'var(--ash)', marginTop: 1 }}>
+                                  {em}
+                                </span>
+                              </span>
+                            </button>
+                          );
+                        })}
+                      </div>
+                    )}
+
+                    {missingEmailAuthorities.length > 0 && (
+                      <div style={{ marginTop: 8, paddingTop: 8, borderTop: '1px dashed var(--stone)', fontSize: 11, color: 'var(--ash)' }}>
+                        Missing email for:{' '}
+                        {missingEmailAuthorities.map((u) => u.fullName).join(', ')} —{' '}
+                        <Link to="/settings/users" style={{ color: 'var(--copper-bronze)', fontWeight: 600 }}>
+                          Add in Users
+                        </Link>
+                      </div>
+                    )}
+                  </div>
+
+                  <label style={{ display: 'block', fontSize: 11.5, fontWeight: 600, color: 'var(--slate)', marginBottom: 5 }}>
+                    Selected &amp; Additional Escalation Recipients (comma-separated) *
                   </label>
                   <input
                     type="text"

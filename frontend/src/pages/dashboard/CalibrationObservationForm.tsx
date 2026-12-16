@@ -238,10 +238,10 @@ export default function CalibrationObservationForm({ gaugeOperationId, gauge, on
       <div className="calib-header">
         <div>
           <div style={{ display: 'flex', alignItems: 'center', gap: 10, marginBottom: 4 }}>
-            <button onClick={onClose} style={{ background: 'none', border: 'none', cursor: 'pointer', color: '#E8C668', padding: 0, display: 'flex' }}>
+            <button onClick={onClose} style={{ background: 'none', border: 'none', cursor: 'pointer', color: '#C49590', padding: 0, display: 'flex' }}>
               <ArrowLeft size={18} />
             </button>
-            <h2 style={{ fontSize: 18, fontWeight: 700, color: '#E8C668', margin: 0, letterSpacing: '-0.02em' }}>
+            <h2 style={{ fontSize: 18, fontWeight: 700, color: '#C49590', margin: 0, letterSpacing: '-0.02em' }}>
               Calibration Results
             </h2>
           </div>
@@ -341,7 +341,7 @@ export default function CalibrationObservationForm({ gaugeOperationId, gauge, on
                       <th colSpan={2} style={{ ...thStyle, textAlign: 'center', background: '#EEF2F8', color: '#1E3A8A' }}>
                         Nominal Size (mm)
                       </th>
-                      <th colSpan={2} style={{ ...thStyle, textAlign: 'center', background: '#FBF4E8', color: '#8B6914' }}>
+                      <th colSpan={2} style={{ ...thStyle, textAlign: 'center', background: '#FBF4E8', color: '#69403C' }}>
                         Specified Size (mm)
                       </th>
                       <th colSpan={2} style={{ ...thStyle, textAlign: 'center', background: '#EBF4EE', color: '#228B22' }}>

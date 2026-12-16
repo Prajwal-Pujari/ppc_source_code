@@ -17,9 +17,9 @@ export default function PoProcessingLoader() {
           <div className="w-2/3 h-2 bg-[var(--silk)] rounded-full opacity-60"></div>
 
           {/* Parsed Data Nodes (Simulated active parsing) */}
-          <div className="absolute top-12 left-8 w-1.5 h-1.5 rounded-full bg-[var(--copper-bronze)] shadow-[0_0_8px_rgba(139,105,20,0.8)] animate-pulse"></div>
-          <div className="absolute top-28 left-16 w-1.5 h-1.5 rounded-full bg-[var(--copper-bronze)] shadow-[0_0_8px_rgba(139,105,20,0.8)] animate-pulse delay-75"></div>
-          <div className="absolute top-44 left-10 w-1.5 h-1.5 rounded-full bg-[var(--copper-bronze)] shadow-[0_0_8px_rgba(139,105,20,0.8)] animate-pulse delay-150"></div>
+          <div className="absolute top-12 left-8 w-1.5 h-1.5 rounded-full bg-[var(--copper-bronze)] shadow-[0_0_8px_rgba(105, 64, 60,0.8)] animate-pulse"></div>
+          <div className="absolute top-28 left-16 w-1.5 h-1.5 rounded-full bg-[var(--copper-bronze)] shadow-[0_0_8px_rgba(105, 64, 60,0.8)] animate-pulse delay-75"></div>
+          <div className="absolute top-44 left-10 w-1.5 h-1.5 rounded-full bg-[var(--copper-bronze)] shadow-[0_0_8px_rgba(105, 64, 60,0.8)] animate-pulse delay-150"></div>
         </div>
 
         {/* Scanning Bar Overlay */}
@@ -49,8 +49,8 @@ export default function PoProcessingLoader() {
 
       <style>{`
         .scan-line {
-          background: linear-gradient(to right, transparent, rgba(139, 105, 20, 0.5), transparent);
-          box-shadow: 0 0 10px rgba(139, 105, 20, 0.3);
+          background: linear-gradient(to right, transparent, rgba(105, 64, 60, 0.5), transparent);
+          box-shadow: 0 0 10px rgba(105, 64, 60, 0.3);
         }
         @keyframes scan {
           0% { top: 0%; }

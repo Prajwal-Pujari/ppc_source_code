@@ -14,11 +14,15 @@ export interface UserInfo {
   id: string;
   username: string;
   fullName: string;
+  email?: string | null;
   role: UserRole;
   employeeCode: string;
   factoryId: string;
   calibrationWorker?: boolean;
   isCalibrationWorker?: boolean;
+  isSuperAdmin?: boolean;
+  superAdmin?: boolean;
+  allowedSidebarPaths?: string[] | null;
   signatureUrl?: string;
 }
 

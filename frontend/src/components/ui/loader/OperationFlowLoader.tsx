@@ -6,7 +6,7 @@ export default function OperationFlowLoader() {
         <div className="flex items-center justify-center gap-3 sm:gap-6">
           {/* Step 1: Cutting (Completed) */}
           <div className="flex flex-col items-center gap-2">
-            <div className="w-10 h-10 sm:w-12 sm:h-12 rounded-full bg-[var(--linen)] flex items-center justify-center shadow-[0_4px_20px_0_rgba(139,105,20,0.04)] text-[var(--slate)] opacity-80">
+            <div className="w-10 h-10 sm:w-12 sm:h-12 rounded-full bg-[var(--linen)] flex items-center justify-center shadow-[0_4px_20px_0_rgba(105, 64, 60,0.04)] text-[var(--slate)] opacity-80">
               <span className="material-symbols-outlined text-[1.2rem] sm:text-[1.5rem]" style={{ fontVariationSettings: "'wght' 300" }}>content_cut</span>
             </div>
           </div>
@@ -16,7 +16,7 @@ export default function OperationFlowLoader() {
 
           {/* Step 2: Turning (Completed) */}
           <div className="flex flex-col items-center gap-2">
-            <div className="w-10 h-10 sm:w-12 sm:h-12 rounded-full bg-[var(--linen)] flex items-center justify-center shadow-[0_4px_20px_0_rgba(139,105,20,0.04)] text-[var(--slate)] opacity-80">
+            <div className="w-10 h-10 sm:w-12 sm:h-12 rounded-full bg-[var(--linen)] flex items-center justify-center shadow-[0_4px_20px_0_rgba(105, 64, 60,0.04)] text-[var(--slate)] opacity-80">
               <span className="material-symbols-outlined text-[1.2rem] sm:text-[1.5rem]" style={{ fontVariationSettings: "'wght' 300" }}>sync</span>
             </div>
           </div>
@@ -29,7 +29,7 @@ export default function OperationFlowLoader() {
             {/* Copper Glow Base */}
             <div className="absolute inset-0 bg-[var(--copper-bronze)] blur-md opacity-30 rounded-full glow-pulse"></div>
             {/* Active Icon Container */}
-            <div className="w-12 h-12 sm:w-16 sm:h-16 rounded-full bg-white flex items-center justify-center shadow-[0_8px_30px_0_rgba(48,49,47,0.08),_0_4px_15px_0_rgba(139,105,20,0.15)] text-[var(--copper-bronze)] relative z-10 icon-spin">
+            <div className="w-12 h-12 sm:w-16 sm:h-16 rounded-full bg-white flex items-center justify-center shadow-[0_8px_30px_0_rgba(48,49,47,0.08),_0_4px_15px_0_rgba(105, 64, 60,0.15)] text-[var(--copper-bronze)] relative z-10 icon-spin">
               <span className="material-symbols-outlined text-[1.5rem] sm:text-[2rem]" style={{ fontVariationSettings: "'wght' 400" }}>construction</span>
             </div>
           </div>
@@ -58,7 +58,7 @@ export default function OperationFlowLoader() {
         </div>
 
         {/* Typography: Status Readout */}
-        <div className="flex flex-col items-center gap-2 mt-4 text-center glass-panel px-8 py-4 rounded-xl shadow-[0_4px_20px_0_rgba(139,105,20,0.02)]">
+        <div className="flex flex-col items-center gap-2 mt-4 text-center glass-panel px-8 py-4 rounded-xl shadow-[0_4px_20px_0_rgba(105, 64, 60,0.02)]">
           <h1 className="text-[1.1rem] sm:text-[1.25rem] font-medium tracking-tight text-[var(--charcoal)]">Operation Flow</h1>
           
           {/* Moving Text Container */}

@@ -6,3 +6,4 @@ venv/
 dataset/
 models/
 *.pth
+camera_slots.json

@@ -97,7 +97,7 @@ export default function AssignOperationsPage() {
               style={{
                 padding: '6px 14px', borderRadius: 6, fontSize: 12, fontWeight: 500, cursor: 'pointer',
                 border: `1px solid ${statusFilter === f.value ? 'var(--copper-bronze)' : 'var(--silk)'}`,
-                background: statusFilter === f.value ? 'rgba(139,105,20,0.06)' : 'transparent',
+                background: statusFilter === f.value ? 'rgba(105, 64, 60,0.06)' : 'transparent',
                 color: statusFilter === f.value ? 'var(--copper-bronze)' : 'var(--slate)',
               }}>
               {f.label}
@@ -167,7 +167,7 @@ export default function AssignOperationsPage() {
                     <td>
                       {(op.status === 'PENDING' || op.status === 'QUEUED') && (
                         <button onClick={() => { setAssignModalOp(op); setSelectedWorker(op.assignedTo?.id || ''); }}
-                          style={{ display: 'flex', alignItems: 'center', gap: 4, padding: '4px 10px', borderRadius: 6, fontSize: 11, fontWeight: 500, cursor: 'pointer', background: 'rgba(139,105,20,0.06)', border: '1px solid var(--copper-bronze)', color: 'var(--copper-bronze)' }}>
+                          style={{ display: 'flex', alignItems: 'center', gap: 4, padding: '4px 10px', borderRadius: 6, fontSize: 11, fontWeight: 500, cursor: 'pointer', background: 'rgba(105, 64, 60,0.06)', border: '1px solid var(--copper-bronze)', color: 'var(--copper-bronze)' }}>
                           <UserPlus size={12} /> Assign
                         </button>
                       )}

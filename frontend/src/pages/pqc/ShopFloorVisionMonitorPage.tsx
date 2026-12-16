@@ -454,7 +454,7 @@ export default function ShopFloorVisionMonitorPage() {
               padding: '3px 10px',
               borderRadius: 999,
               background: activeSerial ? 'rgba(212, 176, 106, 0.16)' : 'rgba(255,255,255,0.06)',
-              color: activeSerial ? '#D4B06A' : '#A39C92',
+              color: activeSerial ? '#C49590' : '#A39C92',
               border: '1px solid rgba(255,255,255,0.08)',
             }}
           >
@@ -465,13 +465,13 @@ export default function ShopFloorVisionMonitorPage() {
         </div>
 
         <div className="font-mono" style={{ display: 'flex', alignItems: 'center', gap: 14, fontSize: 12, flexWrap: 'wrap' }}>
-          <span style={{ color: '#D4B06A' }}>
+          <span style={{ color: '#C49590' }}>
             {summary?.activeSession?.operatorName || currentUser?.fullName || 'NO BADGE'}
             {summary?.activeSession?.shiftName ? ` · ${summary.activeSession.shiftName}` : ''}
           </span>
           <span style={{ color: '#52C488' }}>PASS {summary?.passedCount ?? 0}</span>
           <span style={{ color: '#EF6461' }}>NC {summary?.failedCount ?? 0}</span>
-          <span style={{ color: '#D4B06A' }}>{summary ? `${summary.firstPassYieldPct.toFixed(1)}%` : '--'}</span>
+          <span style={{ color: '#C49590' }}>{summary ? `${summary.firstPassYieldPct.toFixed(1)}%` : '--'}</span>
           <button
             type="button"
             onClick={() => {
@@ -643,7 +643,7 @@ export default function ShopFloorVisionMonitorPage() {
                 <span style={{ color: '#E8E2D9' }}>
                   {connected ? CLASS_TEXT[cam?.class_name || 'standby'] || cam?.class_name : 'STANDBY'}
                 </span>
-                <span style={{ color: '#D4B06A', fontWeight: 600 }}>
+                <span style={{ color: '#C49590', fontWeight: 600 }}>
                   {connected ? `${Math.round((cam?.confidence || 0) * 100)}%` : '--'}
                 </span>
               </div>
@@ -798,7 +798,7 @@ export default function ShopFloorVisionMonitorPage() {
           >
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 14 }}>
               <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-                <Nfc size={18} color="#D4B06A" />
+                <Nfc size={18} color="#C49590" />
                 <span style={{ fontSize: 15, fontWeight: 700 }}>End Shift / RFID Tap-Out</span>
               </div>
               <button
@@ -846,8 +846,8 @@ export default function ShopFloorVisionMonitorPage() {
                   type="submit"
                   disabled={tapOutBusy || !tapOutBadge.trim()}
                   style={{
-                    background: '#D4B06A',
-                    color: '#1C1A18',
+                    background: '#69403C',
+                    color: '#FFFFFF',
                     border: 'none',
                     borderRadius: 8,
                     padding: '9px 16px',

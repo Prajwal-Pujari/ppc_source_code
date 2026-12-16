@@ -25,7 +25,7 @@ export default function GaugeCalibrationLoader() {
           </div>
 
           {/* Ring 3: Fine Adjustment Core */}
-          <div className="absolute inset-16 rounded-full border-[3px] border-[var(--copper-dark)]/10 shadow-[inset_0_0_20px_rgba(139,105,20,0.1)] flex items-center justify-center animate-[spin_20s_linear_infinite]">
+          <div className="absolute inset-16 rounded-full border-[3px] border-[var(--copper-dark)]/10 shadow-[inset_0_0_20px_rgba(105, 64, 60,0.1)] flex items-center justify-center animate-[spin_20s_linear_infinite]">
             <div className="absolute inset-0 rounded-full micrometer-ticks-fine opacity-50 [mask-image:radial-gradient(transparent_68%,black_69%)]"></div>
             <div className="absolute inset-2 rounded-full border border-[var(--copper-dark)]/30"></div>
           </div>

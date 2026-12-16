@@ -26,7 +26,10 @@ import {
   getCameraEngineUrl,
   setCameraEngineUrl,
   fetchOpticalLive,
-  updateOpticalCameraConfig,
+  fetchQuadCamerasLive,
+  updateSlotCameraConfig,
+  detectOpticalCameras,
+  autoAttachOpticalCameras,
   getActiveNcLock,
   getActiveNfcSession,
   tapInWorkerNfc,
@@ -38,6 +41,7 @@ import {
 import type {
   SabreCheckpointSpec,
   OpticalLiveState,
+  DetectedCameraDevice,
   VisionNcEscalation,
   VisionNfcShiftSession,
   PartHistoryResponse,
@@ -130,10 +134,14 @@ export default function AutoVisionInspectionPage() {
   const [engineInput, setEngineInput] = useState(getCameraEngineUrl());
   const [engineOnline, setEngineOnline] = useState(false);
   const [live, setLive] = useState<OpticalLiveState | null>(null);
+  const [quadSlots, setQuadSlots] = useState<Record<string, OpticalLiveState>>({});
 
   // Camera Settings Drawer
   const [showCameraSettings, setShowCameraSettings] = useState(false);
-  const [camSource, setCamSource] = useState('bluefox:0');
+  const [camSource, setCamSource] = useState('bluefox:auto');
+  const [detectedCameras, setDetectedCameras] = useState<DetectedCameraDevice[]>([]);
+  const [detectingCams, setDetectingCams] = useState(false);
+  const [detectMsg, setDetectMsg] = useState<string | null>(null);
   const [autoExp, setAutoExp] = useState(true);
   const [exposureUs, setExposureUs] = useState(80000);
   const [autoWb, setAutoWb] = useState(true);
@@ -534,7 +542,16 @@ export default function AutoVisionInspectionPage() {
     let active = true;
     const poll = async () => {
       try {
-        const data = await fetchOpticalLive(engineUrl);
+        let data: OpticalLiveState;
+        try {
+          const quad = await fetchQuadCamerasLive(engineUrl);
+          if (!active) return;
+          const slotMap = quad.slots || {};
+          setQuadSlots(slotMap);
+          data = slotMap[selectedCamera] || slotMap['CAM-1'] || (await fetchOpticalLive(engineUrl));
+        } catch {
+          data = await fetchOpticalLive(engineUrl);
+        }
         if (!active) return;
         setLive(data);
         setEngineOnline(true);
@@ -688,6 +705,7 @@ export default function AutoVisionInspectionPage() {
     };
   }, [
     engineUrl,
+    selectedCamera,
     showCameraSettings,
     autonomous,
     activeSerial,
@@ -759,7 +777,8 @@ export default function AutoVisionInspectionPage() {
     try {
       const cleanUrl = setCameraEngineUrl(engineInput);
       setEngineUrl(cleanUrl);
-      await updateOpticalCameraConfig(
+      await updateSlotCameraConfig(
+        selectedCamera,
         {
           source: camSource,
           auto_exposure: autoExp,
@@ -777,6 +796,45 @@ export default function AutoVisionInspectionPage() {
       setSavingCam(false);
     }
   };
+
+  const handleScanCameras = useCallback(async (attach = false) => {
+    setDetectingCams(true);
+    setDetectMsg(null);
+    try {
+      const cleanUrl = setCameraEngineUrl(engineInput);
+      setEngineUrl(cleanUrl);
+      const res = attach
+        ? await autoAttachOpticalCameras(cleanUrl)
+        : await detectOpticalCameras(true, cleanUrl);
+      setDetectedCameras(res.cameras || []);
+      const firstBf = (res.cameras || []).find((c) => c.driver === 'mvBlueFOX');
+      if (attach && firstBf?.source) {
+        setCamSource(firstBf.source);
+      }
+      if (res.message) {
+        setDetectMsg(res.message);
+      } else if ((res.cameras || []).length > 0) {
+        const bf = (res.cameras || []).filter((c) => c.driver === 'mvBlueFOX');
+        setDetectMsg(
+          bf.length > 0
+            ? `Detected ${bf.length} mvBlueFOX camera(s): ${bf.map((c) => c.label).join(', ')}`
+            : `Detected ${res.cameras.length} USB camera(s)`
+        );
+      } else {
+        setDetectMsg('No connected mvBlueFOX or USB cameras detected.');
+      }
+    } catch {
+      setDetectMsg('Optical engine offline — start vision_engine.py on port 8050.');
+    } finally {
+      setDetectingCams(false);
+    }
+  }, [engineInput]);
+
+  useEffect(() => {
+    if (showCameraSettings && engineOnline) {
+      handleScanCameras(false);
+    }
+  }, [showCameraSettings, engineOnline, handleScanCameras]);
 
   const activeCheckpoint = checkpoints[activeIndex];
   const isLoggedInAuthority = currentUser?.role === 'ADMIN' || currentUser?.role === 'SUPERVISOR';
@@ -913,14 +971,42 @@ export default function AutoVisionInspectionPage() {
       {/* Collapsible Camera & Optical Engine Calibration Drawer */}
       {showCameraSettings && (
         <div className="card" style={{ padding: 20, border: '1px solid var(--stone)', background: 'var(--bone-white)' }}>
-          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 14 }}>
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 14, flexWrap: 'wrap', gap: 10 }}>
             <div style={{ fontSize: 13, fontWeight: 600, color: 'var(--charcoal)' }}>
-              Optical Engine & mvBlueFOX Calibration
+              Optical Engine &amp; mvBlueFOX Calibration · {selectedCamera}
             </div>
-            <button onClick={() => setShowCameraSettings(false)} style={{ background: 'none', border: 'none', cursor: 'pointer', color: 'var(--ash)' }}>
-              <X size={16} />
-            </button>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+              <button
+                type="button"
+                className="btn btn-secondary"
+                onClick={() => handleScanCameras(true)}
+                disabled={detectingCams}
+                style={{ minHeight: 30, fontSize: 11, padding: '0 12px', gap: 6 }}
+              >
+                <RotateCcw size={12} />
+                {detectingCams ? 'Scanning...' : 'Detect & Auto-Attach Cameras'}
+              </button>
+              <button onClick={() => setShowCameraSettings(false)} style={{ background: 'none', border: 'none', cursor: 'pointer', color: 'var(--ash)' }}>
+                <X size={16} />
+              </button>
+            </div>
           </div>
+          {(detectMsg || live?.camera?.last_error) && (
+            <div
+              className="font-mono"
+              style={{
+                marginBottom: 12,
+                padding: '8px 12px',
+                borderRadius: 8,
+                fontSize: 11,
+                background: 'var(--warm-white)',
+                border: '1px solid var(--stone)',
+                color: live?.camera?.last_error ? 'var(--status-rejected)' : 'var(--charcoal)',
+              }}
+            >
+              {detectMsg || live?.camera?.last_error}
+            </div>
+          )}
           <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(190px, 1fr))', gap: 14, alignItems: 'end' }}>
             <div>
               <label style={{ display: 'block', fontSize: 11, color: 'var(--ash)', marginBottom: 4 }}>Python Vision Engine URL</label>
@@ -929,8 +1015,19 @@ export default function AutoVisionInspectionPage() {
             <div>
               <label style={{ display: 'block', fontSize: 11, color: 'var(--ash)', marginBottom: 4 }}>Camera Source</label>
               <select className="input input-mono" value={camSource} onChange={(e) => setCamSource(e.target.value)} style={{ minHeight: 36 }}>
-                <option value="bluefox:0">mvBlueFOX #0 (Primary)</option>
-                <option value="bluefox:1">mvBlueFOX #1 (Cam 2)</option>
+                <option value="bluefox:auto">mvBlueFOX Auto-Detect (Recommended)</option>
+                {detectedCameras.map((cam) => (
+                  <option key={cam.source} value={cam.source}>
+                    {cam.label}{cam.assigned_slot ? ` · ${cam.assigned_slot}` : ''}{cam.locked_by_other_app ? ' [Locked by wxPropView]' : ''}
+                  </option>
+                ))}
+                {!detectedCameras.some((c) => c.source === camSource) && camSource !== 'bluefox:auto' && !['bluefox:0', 'bluefox:1', 'bluefox:2', 'bluefox:3', '0', '1'].includes(camSource) && (
+                  <option value={camSource}>{live?.camera?.label || camSource}</option>
+                )}
+                <option value="bluefox:0">mvBlueFOX #0 (Index 0)</option>
+                <option value="bluefox:1">mvBlueFOX #1 (Index 1)</option>
+                <option value="bluefox:2">mvBlueFOX #2 (Index 2)</option>
+                <option value="bluefox:3">mvBlueFOX #3 (Index 3)</option>
                 <option value="0">USB Camera #0</option>
                 <option value="1">USB Camera #1</option>
               </select>
@@ -1163,10 +1260,22 @@ export default function AutoVisionInspectionPage() {
             selectedCamera={selectedCamera}
             onSelectCamera={setSelectedCamera}
             cameraOptions={[
-              { id: 'CAM-1', label: 'CAM-1 · M6 Thread' },
-              { id: 'CAM-2', label: 'CAM-2 · Flange Bore' },
-              { id: 'CAM-3', label: 'CAM-3 · Holset Hole #1' },
-              { id: 'CAM-4', label: 'CAM-4 · Holset Hole #2' },
+              {
+                id: 'CAM-1',
+                label: `CAM-1 · M6 Thread${quadSlots['CAM-1']?.camera?.serial ? ` (${quadSlots['CAM-1'].camera.serial})` : ''}${quadSlots['CAM-1']?.camera?.connected ? ' ●' : ''}`,
+              },
+              {
+                id: 'CAM-2',
+                label: `CAM-2 · Flange Bore${quadSlots['CAM-2']?.camera?.serial ? ` (${quadSlots['CAM-2'].camera.serial})` : ''}${quadSlots['CAM-2']?.camera?.connected ? ' ●' : ''}`,
+              },
+              {
+                id: 'CAM-3',
+                label: `CAM-3 · Holset Hole #1${quadSlots['CAM-3']?.camera?.serial ? ` (${quadSlots['CAM-3'].camera.serial})` : ''}${quadSlots['CAM-3']?.camera?.connected ? ' ●' : ''}`,
+              },
+              {
+                id: 'CAM-4',
+                label: `CAM-4 · Holset Hole #2${quadSlots['CAM-4']?.camera?.serial ? ` (${quadSlots['CAM-4'].camera.serial})` : ''}${quadSlots['CAM-4']?.camera?.connected ? ' ●' : ''}`,
+              },
             ]}
             expectedClass={activeSerial && !completedSummary ? activeCheckpoint?.spec.expectedClass : undefined}
             checkpointLabel={
@@ -1700,7 +1809,7 @@ export default function AutoVisionInspectionPage() {
                     width: 36,
                     height: 36,
                     borderRadius: 9,
-                    background: 'rgba(139, 105, 20, 0.1)',
+                    background: 'rgba(105, 64, 60, 0.1)',
                     color: 'var(--copper-bronze)',
                     display: 'flex',
                     alignItems: 'center',

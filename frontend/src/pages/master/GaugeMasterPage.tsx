@@ -475,8 +475,8 @@ function ManageOperationsModal({ gauge, onClose }: { gauge: any; onClose: () => 
                     style={{
                       display: 'flex', alignItems: 'center', gap: 10,
                       padding: '10px 12px', borderRadius: 8,
-                      border: `1px solid ${isDragOver ? 'var(--copper-bronze)' : isDirty ? 'rgba(139,105,20,0.3)' : 'var(--silk)'}`,
-                      background: isDragging ? 'var(--linen)' : isDragOver ? 'rgba(139,105,20,0.04)' : 'var(--warm-white)',
+                      border: `1px solid ${isDragOver ? 'var(--copper-bronze)' : isDirty ? 'rgba(105, 64, 60,0.3)' : 'var(--silk)'}`,
+                      background: isDragging ? 'var(--linen)' : isDragOver ? 'rgba(105, 64, 60,0.04)' : 'var(--warm-white)',
                       opacity: isDragging ? 0.4 : 1,
                       cursor: 'grab', transition: 'border-color 0.15s, background 0.15s',
                     }}
@@ -484,7 +484,7 @@ function ManageOperationsModal({ gauge, onClose }: { gauge: any; onClose: () => 
                     <GripVertical size={14} color="var(--dust)" style={{ flexShrink: 0 }} />
                     <span style={{
                       width: 24, height: 24, borderRadius: '50%',
-                      background: isDirty ? 'rgba(139,105,20,0.5)' : 'var(--copper-bronze)',
+                      background: isDirty ? 'rgba(105, 64, 60,0.5)' : 'var(--copper-bronze)',
                       color: 'white', fontSize: 10, fontWeight: 700,
                       display: 'flex', alignItems: 'center', justifyContent: 'center', flexShrink: 0,
                       transition: 'background 0.2s',
@@ -596,7 +596,7 @@ function ManageOperationsModal({ gauge, onClose }: { gauge: any; onClose: () => 
                       display: 'flex', alignItems: 'center', gap: 4,
                       padding: '4px 10px', borderRadius: 6, fontSize: 11, fontWeight: 600,
                       cursor: isPending ? 'not-allowed' : 'pointer',
-                      background: 'rgba(139,105,20,0.07)', border: '1px solid var(--copper-bronze)',
+                      background: 'rgba(105, 64, 60,0.07)', border: '1px solid var(--copper-bronze)',
                       color: 'var(--copper-bronze)', flexShrink: 0,
                       opacity: isPending ? 0.6 : 1,
                     }}

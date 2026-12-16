@@ -52,6 +52,64 @@ export function setTrainingEngineUrl(url: string): string {
 }
 
 // ============================================================================
+// Camera Engine Shift Lifecycle Controls (Start / Stop / Reset) & Auth Audit Logs
+// ============================================================================
+export async function startCameraEngine(): Promise<void> {
+  try {
+    await axios.post(`${getCameraEngineUrl()}/api/camera/start`, {}, { timeout: 3000 });
+  } catch {
+    // Non-blocking if camera engine is on another station or offline
+  }
+}
+
+export async function stopCameraEngine(): Promise<void> {
+  try {
+    await axios.post(`${getCameraEngineUrl()}/api/camera/stop`, {}, { timeout: 3000 });
+  } catch {
+    // Non-blocking
+  }
+}
+
+export async function resetCameraEngine(): Promise<void> {
+  try {
+    await axios.post(`${getCameraEngineUrl()}/api/camera/reset`, {}, { timeout: 4000 });
+  } catch {
+    // Non-blocking
+  }
+}
+
+export async function recordStationResetApi(stationName = 'STATION-1'): Promise<void> {
+  try {
+    await api.post('/vision/station/reset', { stationName });
+  } catch {
+    // Non-blocking
+  }
+}
+
+export interface AuthAuditLogItem {
+  id: string;
+  userId?: string;
+  username?: string;
+  fullName?: string;
+  role?: string;
+  eventType: string;
+  authMethod: string;
+  stationName?: string;
+  clientIp?: string;
+  details?: string;
+  sessionDurationMins?: number | null;
+  createdAt: string;
+}
+
+export async function getAuthAuditLogs(role?: string, search?: string): Promise<AuthAuditLogItem[]> {
+  const params: Record<string, string> = {};
+  if (role && role !== 'ALL') params.role = role;
+  if (search && search.trim()) params.search = search.trim();
+  const res = await api.get<AuthAuditLogItem[]>('/vision/auth-logs', { params });
+  return res.data || [];
+}
+
+// ============================================================================
 // Exact Sabre Turbine Housing Checkpoints (1-Cam Manual & 4-Cam Fixture Ready)
 // ============================================================================
 export interface SabreCheckpointSpec {
@@ -263,6 +321,8 @@ export interface OpticalLiveState {
     connected: boolean;
     source: string;
     label: string;
+    serial?: string | null;
+    product?: string | null;
     resolution: [number, number];
     fps: number;
     auto_exposure: boolean;
@@ -594,8 +654,13 @@ export const purgeAllVisionData = (masterKey: string) =>
 // ============================================================================
 // Python Optical & GPU Engine API Calls (Local Camera OR TARS GPU Server)
 // ============================================================================
-export const fetchOpticalLive = (baseUrl = getCameraEngineUrl()) =>
-  axios.get<OpticalLiveState>(`${baseUrl}/api/ai/live`, { timeout: 2500 }).then((r) => r.data);
+export const fetchOpticalLive = (baseUrl = getCameraEngineUrl(), slot?: string) =>
+  axios
+    .get<OpticalLiveState>(`${baseUrl}/api/ai/live`, {
+      params: slot ? { slot } : undefined,
+      timeout: 2500,
+    })
+    .then((r) => r.data);
 
 export const fetchQuadCamerasLive = (baseUrl = getCameraEngineUrl()) =>
   axios
@@ -604,6 +669,42 @@ export const fetchQuadCamerasLive = (baseUrl = getCameraEngineUrl()) =>
 
 export const captureOpticalSnapshot = (baseUrl = getCameraEngineUrl()) =>
   axios.post(`${baseUrl}/api/ai/snapshot`, {}, { timeout: 5000 }).then((r) => r.data);
+
+export interface DetectedCameraDevice {
+  index: number;
+  serial: string;
+  family: string;
+  product: string;
+  firmware_version: number;
+  device_id: number;
+  in_use: boolean;
+  source: string;
+  index_source: string;
+  label: string;
+  driver: string;
+  assigned_slot?: string | null;
+  attached?: boolean;
+  locked_by_other_app?: boolean;
+}
+
+export interface CameraDetectResponse {
+  bluefox_count: number;
+  cameras: DetectedCameraDevice[];
+  attached_count?: number;
+  message?: string;
+  slots: Record<string, OpticalLiveState['camera'] | null>;
+}
+
+export const detectOpticalCameras = (includeUsb = false, baseUrl = getCameraEngineUrl()) =>
+  axios
+    .get<CameraDetectResponse>(`${baseUrl}/api/cameras/detect`, {
+      params: { include_usb: includeUsb },
+      timeout: 5000,
+    })
+    .then((r) => r.data);
+
+export const autoAttachOpticalCameras = (baseUrl = getCameraEngineUrl()) =>
+  axios.post<CameraDetectResponse>(`${baseUrl}/api/cameras/auto-attach`, {}, { timeout: 8000 }).then((r) => r.data);
 
 export const updateOpticalCameraConfig = (
   payload: {
@@ -617,6 +718,19 @@ export const updateOpticalCameraConfig = (
   baseUrl = getCameraEngineUrl()
 ) => axios.post(`${baseUrl}/api/camera/config`, payload, { timeout: 6000 }).then((r) => r.data);
 
+export const updateSlotCameraConfig = (
+  slot: string,
+  payload: {
+    source?: string;
+    auto_exposure?: boolean;
+    exposure_us?: number;
+    auto_wb?: boolean;
+    crop_box_size?: number;
+    barcode_mode?: 'both' | 'scanner' | 'camera';
+  },
+  baseUrl = getCameraEngineUrl()
+) => axios.post(`${baseUrl}/api/cameras/${encodeURIComponent(slot)}/config`, payload, { timeout: 6000 }).then((r) => r.data);
+
 export const fetchDatasetStats = (baseUrl = getCameraEngineUrl()) =>
   axios.get(`${baseUrl}/api/dataset/stats`, { timeout: 4000 }).then((r) => r.data);
 
@@ -624,7 +738,7 @@ export const fetchDatasetSamples = (className: string, limit = 36, baseUrl = get
   axios.get(`${baseUrl}/api/dataset/samples/${className}`, { params: { limit }, timeout: 6000 }).then((r) => r.data);
 
 export const captureDatasetSample = (
-  payload: { class_name: string; count?: number; interval_ms?: number },
+  payload: { class_name: string; count?: number; interval_ms?: number; slot?: string },
   baseUrl = getCameraEngineUrl()
 ) => axios.post(`${baseUrl}/api/dataset/capture`, payload, { timeout: 15000 }).then((r) => r.data);
 

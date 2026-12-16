@@ -19,8 +19,9 @@
   --dust: #B5AFA9;
 
   /* Accent */
-  --copper-bronze: #8B6914;
-  --copper-dark: #6F5100;
+  --copper-bronze: #69403C;
+  --copper-dark: #4D2B28;
+  --taupe-selection: rgba(133, 93, 89, 0.28);
 
   /* Status Colors */
   --status-pending: #4A6FA5;
@@ -50,8 +51,8 @@
   --radius-sm: 8px;
 
   /* Shadows */
-  --shadow-ambient: 0 4px 20px 0 rgba(139, 105, 20, 0.04), 0 12px 40px 0 rgba(48, 49, 47, 0.08);
-  --shadow-card: 0 1px 3px 0 rgba(139, 105, 20, 0.04), 0 4px 12px 0 rgba(48, 49, 47, 0.04);
+  --shadow-ambient: 0 4px 20px 0 rgba(105, 64, 60, 0.04), 0 12px 40px 0 rgba(48, 49, 47, 0.08);
+  --shadow-card: 0 1px 3px 0 rgba(105, 64, 60, 0.04), 0 4px 12px 0 rgba(48, 49, 47, 0.04);
 }
 
 @font-face {
@@ -73,6 +74,17 @@ body {
   line-height: 1.5;
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;
+}
+
+/* Sheer Rose Taupe Text Selection (translucent so highlighted text stays crisp on all surfaces) */
+::selection {
+  background-color: var(--taupe-selection);
+  color: inherit;
+}
+
+::-moz-selection {
+  background-color: var(--taupe-selection);
+  color: inherit;
 }
 
 /* Typography Utilities */
@@ -444,44 +456,57 @@ tbody tr:hover {
 
 @keyframes rfidWavePulse {
   0%, 30% {
-    opacity: 0;
-    transform: scale(0.75);
+    opacity: 0.25;
+    transform: scale(0.84);
   }
-  45% {
-    opacity: 0.9;
-    transform: scale(1.05);
+  42%, 58% {
+    opacity: 1;
+    transform: scale(1.08);
   }
-  75%, 100% {
-    opacity: 0;
-    transform: scale(1.35);
+  74%, 100% {
+    opacity: 0.2;
+    transform: scale(0.84);
   }
 }
 
 @keyframes rfidLedGlow {
-  0%, 34%, 72%, 100% {
-    fill: #8C857D;
-    opacity: 0.55;
+  0%, 32%, 72%, 100% {
+    fill: #EF4444;
+    opacity: 0.95;
   }
-  42%, 62% {
-    fill: #34D399;
+  40%, 60% {
+    fill: #22C55E;
     opacity: 1;
+  }
+}
+
+@keyframes rfidRingColor {
+  0%, 32%, 72%, 100% {
+    stroke: #EF4444;
+  }
+  40%, 60% {
+    stroke: #22C55E;
   }
 }
 
 .rfid-card-anim {
   transform-box: fill-box;
   transform-origin: center;
-  animation: rfidCardTap 2.8s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+  animation: rfidCardTap 2.9s cubic-bezier(0.4, 0, 0.2, 1) infinite;
 }
 
 .rfid-wave-anim {
   transform-box: fill-box;
   transform-origin: center;
-  animation: rfidWavePulse 2.8s ease-out infinite;
+  animation: rfidWavePulse 2.9s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+}
+
+.rfid-wave-anim ellipse {
+  animation: rfidRingColor 2.9s cubic-bezier(0.4, 0, 0.2, 1) infinite;
 }
 
 .rfid-led-anim {
-  animation: rfidLedGlow 2.8s ease-in-out infinite;
+  animation: rfidLedGlow 2.9s cubic-bezier(0.4, 0, 0.2, 1) infinite;
 }
 
 
