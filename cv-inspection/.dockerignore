@@ -1,0 +1,11 @@
+.venv/
+venv/
+__pycache__/
+*.pyc
+dataset/
+models/
+inspection_logs/
+camera_slots.json
+.env
+*.html
+*.md

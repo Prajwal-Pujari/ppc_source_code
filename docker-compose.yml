@@ -104,6 +104,38 @@ services:
       - "9090:9090"
     restart: unless-stopped
 
+  # ─── Python Optical Vision Engine (Linux Host USB Hub · 1..4 mvBlueFOX Cameras) ───
+  # Enabled automatically on Linux via COMPOSE_PROFILES=linux-vision (or ./start-linux-all.sh).
+  # On Windows, keep running native cv-inspection/start_vision_engine.bat (WSL2 Docker has no USB passthrough).
+  pqc-vision:
+    build:
+      context: ./cv-inspection
+      dockerfile: Dockerfile
+      args:
+        TORCH_INDEX_URL: ${VISION_TORCH_INDEX_URL:-https://download.pytorch.org/whl/cpu}
+    container_name: pqc-vision-engine
+    profiles:
+      - linux-vision
+    privileged: true
+    environment:
+      PORT: "8050"
+      VISION_CAMERA_SOURCE: ${VISION_CAMERA_SOURCE:-bluefox:auto}
+      VISION_BARCODE_MODE: ${VISION_BARCODE_MODE:-both}
+      VISION_CAMERA_SLOTS_FILE: /app/inspection_logs/camera_slots.json
+      MVIMPACT_ACQUIRE_DIR: /opt/ImpactAcquire
+      MVIMPACT_ACQUIRE_DATA_DIR: /opt/ImpactAcquire/data
+      LD_LIBRARY_PATH: /opt/ImpactAcquire/lib/x86_64:/opt/mvIMPACT_acquire/lib/x86_64
+      PYTHONUNBUFFERED: "1"
+    ports:
+      - "8050:8050"
+    volumes:
+      - /dev/bus/usb:/dev/bus/usb
+      - ${MVIMPACT_HOST_DIR:-/opt/ImpactAcquire}:/opt/ImpactAcquire:ro
+      - ./cv-inspection/models:/app/models
+      - ./cv-inspection/dataset:/app/dataset
+      - ./cv-inspection/inspection_logs:/app/inspection_logs
+    restart: unless-stopped
+
 volumes:
   pqc-pg-data:
   pqc-my-data:

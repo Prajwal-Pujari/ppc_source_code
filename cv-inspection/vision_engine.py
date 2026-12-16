@@ -754,7 +754,10 @@ app.add_middleware(
 )
 
 QUAD_SLOTS = ("CAM-1", "CAM-2", "CAM-3", "CAM-4")
-CAMERA_SLOTS_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "camera_slots.json")
+CAMERA_SLOTS_FILE = os.environ.get(
+    "VISION_CAMERA_SLOTS_FILE",
+    os.path.join(os.path.dirname(os.path.abspath(__file__)), "camera_slots.json"),
+)
 
 
 def _load_saved_slot_map() -> Dict[str, str]:
