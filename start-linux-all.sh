@@ -24,10 +24,12 @@ else
 fi
 
 echo "=== 2. Checking for Legacy Native Vision Service on Port 8050 ==="
-if systemctl is-active --quiet ppc-vision-engine 2>/dev/null; then
-  echo "  Stopping legacy native ppc-vision-engine service so Docker pqc-vision owns port 8050..."
-  sudo systemctl disable --now ppc-vision-engine || true
-fi
+for svc in aqs-vision-engine ppc-vision-engine; do
+  if systemctl is-active --quiet "${svc}" 2>/dev/null; then
+    echo "  Stopping legacy native ${svc} service so Docker pqc-vision owns port 8050..."
+    sudo systemctl disable --now "${svc}" || true
+  fi
+done
 
 echo "=== 3. Detecting Matrix Vision / Balluff SDK & Enabling linux-vision Profile in .env ==="
 SDK_DIR="/opt/ImpactAcquire"

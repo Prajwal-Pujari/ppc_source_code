@@ -1514,7 +1514,8 @@ if __name__ == "__main__":
     if args.scanner_port:
         pipeline.scanner_port = args.scanner_port
         threading.Thread(target=pipeline._serial_scanner_loop, daemon=True).start()
-    if args.camera and args.camera.lower() != INITIAL_CAM.lower():
+    # Keep auto-discovered hub serial bindings when default --camera bluefox:0 / bluefox:auto is passed
+    if args.camera and args.camera.lower() not in ("bluefox", "bluefox:0", "bluefox:auto") and args.camera.lower() != INITIAL_CAM.lower():
         pipeline.configure(source=args.camera)
 
     active_summary = ", ".join(f"{k}={v.source}" for k, v in quad_pipelines.items())

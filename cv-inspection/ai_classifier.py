@@ -14,6 +14,7 @@ Supports:
 import io
 import os
 import json
+import threading
 import cv2
 import torch
 import torch.nn as nn
@@ -200,6 +201,7 @@ class HoleClassifier:
         self.part_similarity_threshold: float = 0.78
 
         self.transform = self._make_transform(self.image_size)
+        self._infer_lock = threading.Lock()
         self.reload()
 
     def _make_transform(self, size: int):
@@ -300,14 +302,15 @@ class HoleClassifier:
         return self.transform(rgb).unsqueeze(0)
 
     def _run_probs(self, tensor: torch.Tensor) -> np.ndarray:
-        if self.ort_session is not None:
-            inp_name = self.ort_session.get_inputs()[0].name
-            logits = self.ort_session.run(None, {inp_name: tensor.numpy()})[0][0]
-            exp_x = np.exp(logits - np.max(logits))
-            return exp_x / exp_x.sum()
-        with torch.no_grad():
-            outputs = self.model(tensor.to(self.device))
-            return torch.nn.functional.softmax(outputs, dim=1)[0].cpu().numpy()
+        with self._infer_lock:
+            if self.ort_session is not None:
+                inp_name = self.ort_session.get_inputs()[0].name
+                logits = self.ort_session.run(None, {inp_name: tensor.numpy()})[0][0]
+                exp_x = np.exp(logits - np.max(logits))
+                return exp_x / exp_x.sum()
+            with torch.no_grad():
+                outputs = self.model(tensor.to(self.device))
+                return torch.nn.functional.softmax(outputs, dim=1)[0].cpu().numpy()
 
     def classify(self, frame: np.ndarray, crop_center: bool = True, crop_box_size: int = 400) -> ClassificationResult:
         if not self.is_loaded or frame is None:
