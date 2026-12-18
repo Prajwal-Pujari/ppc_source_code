@@ -77,18 +77,18 @@ class OpticalPipeline:
     def __init__(
         self,
         initial_source: str = "bluefox:0",
-        crop_box_size: int = 540,
+        crop_box_size: int = 0,
         barcode_mode: str = "both",
         scanner_port: Optional[str] = None,
         shared_classifier: Optional[HoleClassifier] = None,
     ):
         self.source: str = initial_source
         self._auto_fallback_bluefox: bool = (initial_source or "").strip().lower() in ("bluefox", "bluefox:0", "bluefox:auto")
-        self.crop_box_size: int = crop_box_size
+        self.crop_box_size: int = crop_box_size  # 0 = Full Frame 100% (recommended for fixed cabinet cameras)
         self.barcode_mode: str = barcode_mode  # "both" (camera + hardware scanner), "scanner", or "camera"
         self.scanner_port: Optional[str] = scanner_port
         self.auto_exposure: bool = True
-        self.exposure_us: int = 45000
+        self.exposure_us: int = 95000
         self.auto_wb: bool = True
 
         self.cap: Any = None
@@ -250,7 +250,8 @@ class OpticalPipeline:
         if auto_wb is not None:
             self.auto_wb = bool(auto_wb)
         if crop_box_size is not None:
-            self.crop_box_size = max(240, min(1800, int(crop_box_size)))
+            val = int(crop_box_size)
+            self.crop_box_size = 0 if val <= 0 else max(240, min(1800, val))
 
         # Apply live exposure/WB on BlueFoxCamera if already open
         if not need_reopen and self.cap is not None:
@@ -535,7 +536,7 @@ class OpticalPipeline:
 
             t0 = time.perf_counter()
             res = self.classifier.classify(
-                frame, crop_center=True, crop_box_size=self.crop_box_size
+                frame, crop_center=(self.crop_box_size > 0), crop_box_size=self.crop_box_size
             )
             part_ver = self.classifier.verify_part_identity(frame)
             roi = self.get_roi_crop(frame)
@@ -591,6 +592,8 @@ class OpticalPipeline:
             return None if self._frame is None else self._frame.copy()
 
     def get_roi_crop(self, frame: np.ndarray) -> np.ndarray:
+        if self.crop_box_size <= 0:
+            return frame.copy()
         h, w = frame.shape[:2]
         cx, cy = w // 2, h // 2
         half = min(self.crop_box_size // 2, h // 2, w // 2)
@@ -1087,7 +1090,9 @@ def ai_snapshot(slot: str = Query("CAM-1")):
     if frame is None:
         raise HTTPException(status_code=503, detail=f"Camera {slot_key} is not streaming frames.")
 
-    res = active_p.classifier.classify(frame, crop_center=True, crop_box_size=active_p.crop_box_size)
+    res = active_p.classifier.classify(
+        frame, crop_center=(active_p.crop_box_size > 0), crop_box_size=active_p.crop_box_size
+    )
     part_ver = active_p.classifier.verify_part_identity(frame)
     roi = active_p.get_roi_crop(frame)
 
@@ -1155,7 +1160,7 @@ def quad_cameras_live():
                     "resolution": [0, 0],
                     "fps": 0.0,
                     "auto_exposure": True,
-                    "exposure_us": 60000,
+                    "exposure_us": 95000,
                     "auto_wb": True,
                     "crop_box_size": pipeline.crop_box_size,
                     "last_error": None,
@@ -1179,7 +1184,7 @@ def configure_quad_slot(slot: str, req: CameraConfigRequest):
             return {"slot": slot_key, "connected": False, "source": "none"}
         p = OpticalPipeline(
             initial_source=src,
-            crop_box_size=req.crop_box_size or pipeline.crop_box_size,
+            crop_box_size=req.crop_box_size if req.crop_box_size is not None else pipeline.crop_box_size,
             barcode_mode="scanner",
             shared_classifier=pipeline.classifier,
         )

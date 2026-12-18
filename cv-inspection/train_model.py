@@ -345,8 +345,8 @@ def run_training(
         transforms.RandomHorizontalFlip(),
         transforms.RandomVerticalFlip(),
         transforms.RandomRotation(180),
-        transforms.ColorJitter(brightness=0.30, contrast=0.35, saturation=0.18),
-        transforms.RandomAffine(degrees=0, translate=(0.08, 0.08), scale=(0.82, 1.15)),
+        transforms.ColorJitter(brightness=0.45, contrast=0.45, saturation=0.22),
+        transforms.RandomAffine(degrees=0, translate=(0.08, 0.08), scale=(0.85, 1.15)),
         transforms.ToTensor(),
         transforms.Normalize(mean=[0.485, 0.456, 0.406], std=[0.229, 0.224, 0.225]),
     ])
@@ -627,15 +627,16 @@ def run_training(
             model_cpu.load_state_dict(best_state_dict)
             model_cpu.eval()
             dummy = torch.randn(1, 3, image_size, image_size)
-            torch.onnx.export(
-                model_cpu,
-                dummy,
-                ONNX_PATH,
+            export_kwargs = dict(
                 input_names=["input"],
                 output_names=["logits"],
                 dynamic_axes={"input": {0: "batch"}, "logits": {0: "batch"}},
                 opset_version=17,
             )
+            try:
+                torch.onnx.export(model_cpu, dummy, ONNX_PATH, dynamo=False, **export_kwargs)
+            except TypeError:
+                torch.onnx.export(model_cpu, dummy, ONNX_PATH, **export_kwargs)
             state["onnx_exported"] = True
             emit(f"Exported ONNX CPU model -> {ONNX_PATH}")
         except Exception as e:

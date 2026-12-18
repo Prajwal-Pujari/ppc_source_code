@@ -288,15 +288,21 @@ class HoleClassifier:
             print(f"  [AI] Failed to load model: {e}")
             return False
 
-    def _preprocess_bgr(self, frame: np.ndarray, crop_center: bool = True, crop_box_size: int = 400) -> torch.Tensor:
-        if crop_center:
+    def _preprocess_bgr(
+        self,
+        frame: np.ndarray,
+        crop_center: bool = False,
+        crop_box_size: int = 0,
+        apply_enhance: bool = True,
+    ) -> torch.Tensor:
+        if crop_center and crop_box_size > 0:
             h, w = frame.shape[:2]
             cx, cy = w // 2, h // 2
             half = min(crop_box_size // 2, h // 2, w // 2)
             region = frame[cy - half:cy + half, cx - half:cx + half]
         else:
             region = frame
-        if self.enhance_threads and crop_center:
+        if apply_enhance and self.enhance_threads:
             region = enhance_thread_contrast(region)
         rgb = cv2.cvtColor(region, cv2.COLOR_BGR2RGB)
         return self.transform(rgb).unsqueeze(0)
@@ -312,7 +318,12 @@ class HoleClassifier:
                 outputs = self.model(tensor.to(self.device))
                 return torch.nn.functional.softmax(outputs, dim=1)[0].cpu().numpy()
 
-    def classify(self, frame: np.ndarray, crop_center: bool = True, crop_box_size: int = 400) -> ClassificationResult:
+    def classify(
+        self,
+        frame: np.ndarray,
+        crop_center: bool = False,
+        crop_box_size: int = 0,
+    ) -> ClassificationResult:
         if not self.is_loaded or frame is None:
             return ClassificationResult(
                 class_name="background",
@@ -323,16 +334,17 @@ class HoleClassifier:
                 is_wrong_part=False,
             )
 
-        tensor_main = self._preprocess_bgr(frame, crop_center=crop_center, crop_box_size=crop_box_size)
+        # Single exact inference view matching dataset capture & training 1:1.
+        # Full-frame (crop_box_size <= 0) inspects the entire cabinet camera view
+        # so off-center threads and Holset rim micro-holes are never cropped out.
+        use_crop = bool(crop_center and crop_box_size > 0)
+        tensor_main = self._preprocess_bgr(
+            frame,
+            crop_center=use_crop,
+            crop_box_size=crop_box_size,
+            apply_enhance=True,
+        )
         probs = self._run_probs(tensor_main)
-
-        # Dual-Scale Center Detail Fusion for thread-aware models:
-        # Also inspects an inner zoomed crop (0.58x) so fine M6 internal thread pitch is never blurred out.
-        if crop_center and self.enhance_threads and crop_box_size >= 480:
-            inner_size = max(240, int(crop_box_size * 0.58))
-            tensor_inner = self._preprocess_bgr(frame, crop_center=True, crop_box_size=inner_size)
-            probs_inner = self._run_probs(tensor_inner)
-            probs = 0.55 * probs + 0.45 * probs_inner
 
         predicted_idx = int(np.argmax(probs))
         predicted_class = self.class_names[predicted_idx]
@@ -362,7 +374,12 @@ class HoleClassifier:
                 status_label="REFERENCE_NOT_CONFIGURED",
             )
 
-        tensor = self._preprocess_bgr(frame, crop_center=False).to(self.device)
+        tensor = self._preprocess_bgr(
+            frame,
+            crop_center=False,
+            crop_box_size=0,
+            apply_enhance=False,
+        ).to(self.device)
         emb = extract_backbone_embedding(self.model, tensor)
         sim = float(np.dot(emb, self.part_centroid))
         verified = sim >= self.part_similarity_threshold
@@ -375,7 +392,7 @@ class HoleClassifier:
         )
 
     def classify_with_overlay(self, frame: np.ndarray) -> Tuple[ClassificationResult, np.ndarray]:
-        result = self.classify(frame, crop_center=True)
+        result = self.classify(frame, crop_center=False, crop_box_size=0)
         display = frame.copy()
         h, w = display.shape[:2]
         cx, cy = w // 2, h // 2

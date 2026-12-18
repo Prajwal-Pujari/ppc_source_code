@@ -143,9 +143,9 @@ export default function AutoVisionInspectionPage() {
   const [detectingCams, setDetectingCams] = useState(false);
   const [detectMsg, setDetectMsg] = useState<string | null>(null);
   const [autoExp, setAutoExp] = useState(true);
-  const [exposureUs, setExposureUs] = useState(80000);
+  const [exposureUs, setExposureUs] = useState(95000);
   const [autoWb, setAutoWb] = useState(true);
-  const [cropSize, setCropSize] = useState(960);
+  const [cropSize, setCropSize] = useState(0); // 0 = Full Frame 100%
   const [savingCam, setSavingCam] = useState(false);
 
   // NFC Worker Shift Session (PostgreSQL)
@@ -1041,16 +1041,39 @@ export default function AutoVisionInspectionPage() {
               </select>
             </div>
             <div>
-              <label style={{ display: 'block', fontSize: 11, color: 'var(--ash)', marginBottom: 4 }}>
-                ROI Reticle Size ({cropSize}px)
-              </label>
+              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 4 }}>
+                <label style={{ fontSize: 11, color: 'var(--ash)' }}>
+                  ROI Inspection Frame ({cropSize <= 0 ? 'Full Frame 100%' : `${cropSize}px`})
+                </label>
+                {cropSize > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => setCropSize(0)}
+                    className="font-mono"
+                    style={{
+                      fontSize: 10,
+                      padding: '1px 6px',
+                      borderRadius: 4,
+                      border: '1px solid var(--copper-bronze)',
+                      background: 'transparent',
+                      color: 'var(--copper-bronze)',
+                      cursor: 'pointer',
+                    }}
+                  >
+                    Full Frame
+                  </button>
+                )}
+              </div>
               <input
                 type="range"
-                min={240}
-                max={1800}
+                min={0}
+                max={1200}
                 step={40}
                 value={cropSize}
-                onChange={(e) => setCropSize(Number(e.target.value))}
+                onChange={(e) => {
+                  const raw = Number(e.target.value);
+                  setCropSize(raw <= 120 ? 0 : Math.max(240, raw));
+                }}
                 style={{ width: '100%', accentColor: 'var(--copper-bronze)' }}
               />
             </div>

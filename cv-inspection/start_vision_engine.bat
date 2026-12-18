@@ -1,5 +1,5 @@
 @echo off
-title AQS-Vision Engine (Auto-Detect USB Hub & 4-Cam mvBlueFOX)
+title AQS-Vision Engine (Auto-Detect USB Hub and 4-Cam mvBlueFOX)
 cd /d "%~dp0"
 :loop
 echo ========================================================================

@@ -92,7 +92,8 @@ export default function VisionModelStudioPage() {
   const [quadSlots, setQuadSlots] = useState<Record<string, OpticalLiveState>>({});
   const [live, setLive] = useState<OpticalLiveState | null>(null);
   const [cameraOnline, setCameraOnline] = useState(false);
-  const [cropSize, setCropSize] = useState(960);
+  const [cropSize, setCropSize] = useState(0); // 0 = Full Frame 100% (Capture == Train == Live)
+  const syncedCamRef = React.useRef<string>('');
 
   // Dataset Studio state
   const [selectedClass, setSelectedClass] = useState<string>('thread_present');
@@ -134,6 +135,10 @@ export default function VisionModelStudioPage() {
         if (!mounted) return;
         setLive(data);
         setCameraOnline(true);
+        if (syncedCamRef.current !== selectedCamera && typeof data?.camera?.crop_box_size === 'number') {
+          syncedCamRef.current = selectedCamera;
+          setCropSize(data.camera.crop_box_size);
+        }
       } catch {
         if (mounted) setCameraOnline(false);
       }
@@ -477,33 +482,41 @@ export default function VisionModelStudioPage() {
                 footerSlot={
                   <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
                     <span className="font-mono" style={{ fontSize: 11, color: '#C4BDB2' }}>
-                      WINDOW {cropSize}px
+                      FRAME {cropSize <= 0 ? 'FULL (100%)' : `${cropSize}px`}
                     </span>
                     <input
                       type="range"
-                      min={240}
-                      max={1800}
+                      min={0}
+                      max={1200}
                       step={40}
                       value={cropSize}
-                      onChange={(e) => handleCropResize(Number(e.target.value))}
-                      style={{ width: 130, accentColor: '#C49590' }}
+                      onChange={(e) => {
+                        const raw = Number(e.target.value);
+                        handleCropResize(raw <= 120 ? 0 : Math.max(240, raw));
+                      }}
+                      style={{ width: 120, accentColor: '#C49590' }}
                     />
-                    {[640, 960, 1280, 1600].map((preset) => (
+                    {[
+                      { val: 0, label: 'Full' },
+                      { val: 480, label: '480' },
+                      { val: 720, label: '720' },
+                      { val: 960, label: '960' },
+                    ].map((preset) => (
                       <button
-                        key={preset}
-                        onClick={() => handleCropResize(preset)}
+                        key={preset.val}
+                        onClick={() => handleCropResize(preset.val)}
                         className="font-mono"
                         style={{
                           padding: '3px 7px',
                           borderRadius: 5,
                           fontSize: 10,
                           cursor: 'pointer',
-                          border: cropSize === preset ? '1px solid #C49590' : '1px solid rgba(255,255,255,0.14)',
-                          background: cropSize === preset ? 'rgba(196, 149, 144, 0.22)' : 'rgba(255,255,255,0.05)',
-                          color: cropSize === preset ? '#F5F2ED' : '#A9A297',
+                          border: cropSize === preset.val ? '1px solid #C49590' : '1px solid rgba(255,255,255,0.14)',
+                          background: cropSize === preset.val ? 'rgba(196, 149, 144, 0.22)' : 'rgba(255,255,255,0.05)',
+                          color: cropSize === preset.val ? '#F5F2ED' : '#A9A297',
                         }}
                       >
-                        {preset}
+                        {preset.label}
                       </button>
                     ))}
                     <button

@@ -84,13 +84,16 @@ export default function OpticalViewfinder({
     return { color: '#C49590', label: CLASS_LABELS[cls] || cls, tone: 'neutral' as const };
   }, [camConnected, antiSpoofFailed, expectedClass, cls, conf]);
 
-  // Compute proportional ROI box percentage relative to sensor height
+  const isFullFrame = !live?.camera?.crop_box_size || live.camera.crop_box_size <= 0;
+
+  // Compute proportional ROI box percentage relative to sensor height (when square crop is active)
   const roiPct = useMemo(() => {
-    const h = live?.camera?.resolution?.[1] || 1080;
+    if (isFullFrame) return 86;
+    const h = live?.camera?.resolution?.[1] || 972;
     const crop = live?.camera?.crop_box_size || 960;
-    const pct = Math.max(18, Math.min(92, (crop / Math.max(h, 480)) * 100));
+    const pct = Math.max(20, Math.min(92, (crop / Math.max(h, 480)) * 100));
     return pct;
-  }, [live?.camera?.resolution, live?.camera?.crop_box_size]);
+  }, [isFullFrame, live?.camera?.resolution, live?.camera?.crop_box_size]);
 
   const radius = 20;
   const circumference = 2 * Math.PI * radius;
@@ -297,73 +300,147 @@ export default function OpticalViewfinder({
               justifyContent: 'center',
             }}
           >
-            {/* Dynamic Square Precision Frame */}
+            {/* Dynamic Precision Frame — Full Frame (100%) or Zoomed Square ROI */}
             <div
-              style={{
-                position: 'relative',
-                height: `${roiPct}%`,
-                aspectRatio: '1 / 1',
-                transition: 'all 0.25s cubic-bezier(0.22, 1, 0.36, 1)',
-              }}
+              style={
+                isFullFrame
+                  ? {
+                      position: 'relative',
+                      width: '94%',
+                      height: '82%',
+                      marginTop: 22,
+                      transition: 'all 0.25s cubic-bezier(0.22, 1, 0.36, 1)',
+                    }
+                  : {
+                      position: 'relative',
+                      height: `${roiPct}%`,
+                      aspectRatio: '1 / 1',
+                      transition: 'all 0.25s cubic-bezier(0.22, 1, 0.36, 1)',
+                    }
+              }
             >
-              {/* Razor-thin SVG Corner Brackets & Center Crosshair */}
-              <svg
-                viewBox="0 0 200 200"
-                style={{ width: '100%', height: '100%', overflow: 'visible' }}
-              >
-                {/* Subtle framing box */}
-                <rect
-                  x="4"
-                  y="4"
-                  width="192"
-                  height="192"
-                  rx="8"
-                  fill="none"
-                  stroke={hudState.color}
-                  strokeOpacity="0.22"
-                  strokeWidth="0.75"
-                  strokeDasharray="4 4"
-                />
-                {/* 4 Precision Leica Corner Ticks */}
-                <path d="M 4 28 L 4 8 Q 4 4 8 4 L 28 4" fill="none" stroke={hudState.color} strokeWidth="2" strokeLinecap="round" />
-                <path d="M 172 4 L 192 4 Q 196 4 196 8 L 196 28" fill="none" stroke={hudState.color} strokeWidth="2" strokeLinecap="round" />
-                <path d="M 196 172 L 196 192 Q 196 196 192 196 L 172 196" fill="none" stroke={hudState.color} strokeWidth="2" strokeLinecap="round" />
-                <path d="M 28 196 L 8 196 Q 4 196 4 192 L 4 172" fill="none" stroke={hudState.color} strokeWidth="2" strokeLinecap="round" />
+              {isFullFrame ? (
+                <>
+                  {/* Crisp Unstretched Full-Frame Corner Brackets */}
+                  <div
+                    style={{
+                      position: 'absolute',
+                      inset: 0,
+                      borderRadius: 10,
+                      border: `1px dashed ${hudState.color}38`,
+                    }}
+                  />
+                  <span style={{ position: 'absolute', top: 0, left: 0, width: 22, height: 22, borderTop: `2.5px solid ${hudState.color}`, borderLeft: `2.5px solid ${hudState.color}`, borderTopLeftRadius: 6 }} />
+                  <span style={{ position: 'absolute', top: 0, right: 0, width: 22, height: 22, borderTop: `2.5px solid ${hudState.color}`, borderRight: `2.5px solid ${hudState.color}`, borderTopRightRadius: 6 }} />
+                  <span style={{ position: 'absolute', bottom: 0, left: 0, width: 22, height: 22, borderBottom: `2.5px solid ${hudState.color}`, borderLeft: `2.5px solid ${hudState.color}`, borderBottomLeftRadius: 6 }} />
+                  <span style={{ position: 'absolute', bottom: 0, right: 0, width: 22, height: 22, borderBottom: `2.5px solid ${hudState.color}`, borderRight: `2.5px solid ${hudState.color}`, borderBottomRightRadius: 6 }} />
 
-                {/* Fine center metrology crosshairs */}
-                <line x1="100" y1="86" x2="100" y2="95" stroke={hudState.color} strokeOpacity="0.65" strokeWidth="1" />
-                <line x1="100" y1="105" x2="100" y2="114" stroke={hudState.color} strokeOpacity="0.65" strokeWidth="1" />
-                <line x1="86" y1="100" x2="95" y2="100" stroke={hudState.color} strokeOpacity="0.65" strokeWidth="1" />
-                <line x1="105" y1="100" x2="114" y2="100" stroke={hudState.color} strokeOpacity="0.65" strokeWidth="1" />
-                <circle cx="100" cy="100" r="1.5" fill={hudState.color} />
+                  {/* Center Precision Crosshair + Autonomous Dwell Lock Ring */}
+                  <svg
+                    viewBox="0 0 160 160"
+                    style={{
+                      position: 'absolute',
+                      top: '50%',
+                      left: '50%',
+                      width: 150,
+                      height: 150,
+                      transform: 'translate(-50%, -50%)',
+                      overflow: 'visible',
+                    }}
+                  >
+                    <line x1="80" y1="68" x2="80" y2="76" stroke={hudState.color} strokeOpacity="0.45" strokeWidth="1" />
+                    <line x1="80" y1="84" x2="80" y2="92" stroke={hudState.color} strokeOpacity="0.45" strokeWidth="1" />
+                    <line x1="68" y1="80" x2="76" y2="80" stroke={hudState.color} strokeOpacity="0.45" strokeWidth="1" />
+                    <line x1="84" y1="80" x2="92" y2="80" stroke={hudState.color} strokeOpacity="0.45" strokeWidth="1" />
+                    <circle cx="80" cy="80" r="1.5" fill={hudState.color} fillOpacity="0.65" />
 
-                {/* Autonomous Zero-Click Stability Lock-On Ring */}
-                {lockProgress > 0.02 && (
-                  <>
-                    <circle
-                      cx="100"
-                      cy="100"
-                      r="56"
-                      fill="none"
-                      stroke="rgba(255,255,255,0.12)"
-                      strokeWidth="2.5"
-                    />
-                    <circle
-                      cx="100"
-                      cy="100"
-                      r="56"
-                      fill="none"
-                      stroke={lockTone === 'fail' ? '#EF6461' : '#52C488'}
-                      strokeWidth="3"
-                      strokeLinecap="round"
-                      strokeDasharray={2 * Math.PI * 56}
-                      strokeDashoffset={2 * Math.PI * 56 * (1 - Math.max(0, Math.min(1, lockProgress)))}
-                      transform="rotate(-90 100 100)"
-                      style={{ transition: 'stroke-dashoffset 0.14s linear' }}
-                    />
-                  </>
-                )}
-              </svg>
+                    {lockProgress > 0.02 && (
+                      <>
+                        <circle
+                          cx="80"
+                          cy="80"
+                          r="52"
+                          fill="none"
+                          stroke="rgba(255,255,255,0.14)"
+                          strokeWidth="2.5"
+                        />
+                        <circle
+                          cx="80"
+                          cy="80"
+                          r="52"
+                          fill="none"
+                          stroke={lockTone === 'fail' ? '#EF6461' : '#52C488'}
+                          strokeWidth="3"
+                          strokeLinecap="round"
+                          strokeDasharray={2 * Math.PI * 52}
+                          strokeDashoffset={2 * Math.PI * 52 * (1 - Math.max(0, Math.min(1, lockProgress)))}
+                          transform="rotate(-90 80 80)"
+                          style={{ transition: 'stroke-dashoffset 0.14s linear' }}
+                        />
+                      </>
+                    )}
+                  </svg>
+                </>
+              ) : (
+                /* Razor-thin SVG Corner Brackets & Center Crosshair for Zoomed Square ROI */
+                <svg
+                  viewBox="0 0 200 200"
+                  style={{ width: '100%', height: '100%', overflow: 'visible' }}
+                >
+                  {/* Subtle framing box */}
+                  <rect
+                    x="4"
+                    y="4"
+                    width="192"
+                    height="192"
+                    rx="8"
+                    fill="none"
+                    stroke={hudState.color}
+                    strokeOpacity="0.22"
+                    strokeWidth="0.75"
+                    strokeDasharray="4 4"
+                  />
+                  {/* 4 Precision Leica Corner Ticks */}
+                  <path d="M 4 28 L 4 8 Q 4 4 8 4 L 28 4" fill="none" stroke={hudState.color} strokeWidth="2" strokeLinecap="round" />
+                  <path d="M 172 4 L 192 4 Q 196 4 196 8 L 196 28" fill="none" stroke={hudState.color} strokeWidth="2" strokeLinecap="round" />
+                  <path d="M 196 172 L 196 192 Q 196 196 192 196 L 172 196" fill="none" stroke={hudState.color} strokeWidth="2" strokeLinecap="round" />
+                  <path d="M 28 196 L 8 196 Q 4 196 4 192 L 4 172" fill="none" stroke={hudState.color} strokeWidth="2" strokeLinecap="round" />
+
+                  {/* Fine center metrology crosshairs */}
+                  <line x1="100" y1="86" x2="100" y2="95" stroke={hudState.color} strokeOpacity="0.65" strokeWidth="1" />
+                  <line x1="100" y1="105" x2="100" y2="114" stroke={hudState.color} strokeOpacity="0.65" strokeWidth="1" />
+                  <line x1="86" y1="100" x2="95" y2="100" stroke={hudState.color} strokeOpacity="0.65" strokeWidth="1" />
+                  <line x1="105" y1="100" x2="114" y2="100" stroke={hudState.color} strokeOpacity="0.65" strokeWidth="1" />
+                  <circle cx="100" cy="100" r="1.5" fill={hudState.color} />
+
+                  {/* Autonomous Zero-Click Stability Lock-On Ring */}
+                  {lockProgress > 0.02 && (
+                    <>
+                      <circle
+                        cx="100"
+                        cy="100"
+                        r="56"
+                        fill="none"
+                        stroke="rgba(255,255,255,0.12)"
+                        strokeWidth="2.5"
+                      />
+                      <circle
+                        cx="100"
+                        cy="100"
+                        r="56"
+                        fill="none"
+                        stroke={lockTone === 'fail' ? '#EF6461' : '#52C488'}
+                        strokeWidth="3"
+                        strokeLinecap="round"
+                        strokeDasharray={2 * Math.PI * 56}
+                        strokeDashoffset={2 * Math.PI * 56 * (1 - Math.max(0, Math.min(1, lockProgress)))}
+                        transform="rotate(-90 100 100)"
+                        style={{ transition: 'stroke-dashoffset 0.14s linear' }}
+                      />
+                    </>
+                  )}
+                </svg>
+              )}
 
               {/* Autonomous Lock-On Hint Pill beneath reticle */}
               {lockHint && (
@@ -371,7 +448,7 @@ export default function OpticalViewfinder({
                   className="font-mono"
                   style={{
                     position: 'absolute',
-                    bottom: -28,
+                    bottom: isFullFrame ? 10 : -28,
                     left: '50%',
                     transform: 'translateX(-50%)',
                     whiteSpace: 'nowrap',
@@ -394,7 +471,7 @@ export default function OpticalViewfinder({
                   className="font-mono"
                   style={{
                     position: 'absolute',
-                    top: -28,
+                    top: isFullFrame ? 10 : -28,
                     left: '50%',
                     transform: 'translateX(-50%)',
                     whiteSpace: 'nowrap',
@@ -408,7 +485,7 @@ export default function OpticalViewfinder({
                     textTransform: 'uppercase',
                   }}
                 >
-                  {checkpointLabel}
+                  {isFullFrame ? `${checkpointLabel} · FULL FRAME` : checkpointLabel}
                 </div>
               )}
             </div>

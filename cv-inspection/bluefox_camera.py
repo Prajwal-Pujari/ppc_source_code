@@ -319,7 +319,7 @@ class BlueFoxCamera:
         serial: Optional[str] = None,
         timeout_ms: int = 3000,
         auto_exposure: bool = True,
-        max_exposure_us: int = 45000,
+        max_exposure_us: int = 95000,
         software_wb: bool = True,
         high_fps_binning: bool = True,
     ):
@@ -664,7 +664,7 @@ class BlueFoxCamera:
 def open_camera_auto(
     source: str = "bluefox:0",
     auto_exposure: bool = True,
-    exposure_us: int = 45000,
+    exposure_us: int = 95000,
     auto_wb: bool = True,
     high_fps_binning: bool = True,
 ):
@@ -694,7 +694,7 @@ def open_camera_auto(
             device_index=idx,
             serial=serial,
             auto_exposure=auto_exposure,
-            max_exposure_us=min(max(20000, exposure_us), 80000) if auto_exposure else max(150000, exposure_us),
+            max_exposure_us=min(max(30000, exposure_us), 150000) if auto_exposure else max(150000, exposure_us),
             software_wb=auto_wb,
             high_fps_binning=high_fps_binning,
         )
