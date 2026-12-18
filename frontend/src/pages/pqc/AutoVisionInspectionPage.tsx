@@ -654,14 +654,16 @@ export default function AutoVisionInspectionPage() {
             return;
           }
 
+          const missingProb = data.all_probs?.[cp.missingClass] ?? 0;
           const matchesPass =
             (data.class_name === cp.expectedClass ||
               (cp.expectedClass === 'thread_present' && data.class_name === 'threaded') ||
               (cp.expectedClass === 'hole_present' && data.class_name === 'plain')) &&
-            data.confidence >= PASS_CONF_THRESHOLD;
+            data.confidence >= PASS_CONF_THRESHOLD &&
+            missingProb < 0.2;
 
           const matchesFail =
-            data.class_name === cp.missingClass && data.confidence >= FAIL_CONF_THRESHOLD;
+            data.class_name === cp.missingClass && data.confidence >= Math.min(FAIL_CONF_THRESHOLD, 0.7);
 
           if (matchesPass) {
             failDwellRef.current.startedAt = null;

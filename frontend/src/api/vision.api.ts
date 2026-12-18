@@ -329,6 +329,7 @@ export interface OpticalLiveState {
     exposure_us: number;
     auto_wb: boolean;
     crop_box_size: number;
+    roi_rect?: [number, number, number, number] | null;
     last_error: string | null;
   };
   model: {
@@ -342,6 +343,7 @@ export interface OpticalLiveState {
     part_lock_enabled: boolean;
     part_similarity_threshold: number;
     enhance_threads?: boolean;
+    preprocess_mode?: string;
     encrypted_vault?: boolean;
     device: string;
     onnx_available: boolean;
@@ -713,6 +715,8 @@ export const updateOpticalCameraConfig = (
     exposure_us?: number;
     auto_wb?: boolean;
     crop_box_size?: number;
+    roi_rect?: [number, number, number, number] | null;
+    clear_roi_rect?: boolean;
     barcode_mode?: 'both' | 'scanner' | 'camera';
   },
   baseUrl = getCameraEngineUrl()
@@ -726,6 +730,8 @@ export const updateSlotCameraConfig = (
     exposure_us?: number;
     auto_wb?: boolean;
     crop_box_size?: number;
+    roi_rect?: [number, number, number, number] | null;
+    clear_roi_rect?: boolean;
     barcode_mode?: 'both' | 'scanner' | 'camera';
   },
   baseUrl = getCameraEngineUrl()
@@ -733,6 +739,30 @@ export const updateSlotCameraConfig = (
 
 export const fetchDatasetStats = (baseUrl = getCameraEngineUrl()) =>
   axios.get(`${baseUrl}/api/dataset/stats`, { timeout: 4000 }).then((r) => r.data);
+
+export interface DatasetHealthResponse {
+  latest_date: string | null;
+  legacy_dates: string[];
+  legacy_total: number;
+  by_class_dates: Record<string, Record<string, number>>;
+  warnings: string[];
+}
+
+export const fetchDatasetHealth = (baseUrl = getCameraEngineUrl()) =>
+  axios.get<DatasetHealthResponse>(`${baseUrl}/api/dataset/health`, { timeout: 4000 }).then((r) => r.data);
+
+export const archiveLegacyDataset = (datePrefix?: string, baseUrl = getCameraEngineUrl()) =>
+  axios
+    .post<{
+      moved: number;
+      moved_by_class?: Record<string, number>;
+      archived_dates?: string[];
+      archive_dir?: string | null;
+      message?: string;
+      stats?: any;
+      health?: DatasetHealthResponse;
+    }>(`${baseUrl}/api/dataset/archive-legacy`, datePrefix ? { date_prefix: datePrefix } : {}, { timeout: 15000 })
+    .then((r) => r.data);
 
 export const fetchDatasetSamples = (className: string, limit = 36, baseUrl = getCameraEngineUrl()) =>
   axios.get(`${baseUrl}/api/dataset/samples/${className}`, { params: { limit }, timeout: 6000 }).then((r) => r.data);

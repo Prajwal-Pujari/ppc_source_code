@@ -1,4 +1,4 @@
-import React, { useMemo } from 'react';
+import React, { useMemo, useRef, useState } from 'react';
 import { ShieldCheck, ShieldAlert, Radio, Sliders, WifiOff } from 'lucide-react';
 import type { OpticalLiveState } from '@/api/vision.api';
 
@@ -18,6 +18,8 @@ interface OpticalViewfinderProps {
   selectedCamera?: string;
   cameraOptions?: Array<{ id: string; label: string }>;
   onSelectCamera?: (camId: string) => void;
+  roiDrawMode?: boolean;
+  onCommitRoiRect?: (rect: [number, number, number, number]) => void;
 }
 
 const CLASS_LABELS: Record<string, string> = {
@@ -47,7 +49,13 @@ export default function OpticalViewfinder({
   selectedCamera,
   cameraOptions,
   onSelectCamera,
+  roiDrawMode = false,
+  onCommitRoiRect,
 }: OpticalViewfinderProps) {
+  const frameWrapRef = useRef<HTMLDivElement | null>(null);
+  const [dragOrigin, setDragOrigin] = useState<{ x: number; y: number } | null>(null);
+  const [draftRect, setDraftRect] = useState<[number, number, number, number] | null>(null);
+
   const streamPath =
     selectedCamera && selectedCamera !== 'CAM-1'
       ? `/api/cameras/${encodeURIComponent(selectedCamera)}/stream?quality=82`
@@ -59,6 +67,11 @@ export default function OpticalViewfinder({
   const antiSpoofFailed =
     Boolean(live?.is_wrong_part) || (Boolean(partIdentity?.enabled) && !partIdentity?.is_verified);
 
+  const defectRiskProb = Math.max(
+    live?.all_probs?.thread_missing ?? 0,
+    live?.all_probs?.hole_missing ?? 0
+  );
+
   const hudState = useMemo(() => {
     if (!camConnected) {
       return { color: '#9E9689', label: 'SENSOR STANDBY', tone: 'neutral' as const };
@@ -67,24 +80,82 @@ export default function OpticalViewfinder({
       return { color: '#EF6461', label: 'WRONG PART DETECTED', tone: 'danger' as const };
     }
     if (expectedClass) {
-      if (cls === expectedClass && conf >= 0.55) {
+      const oppMissing = expectedClass === 'thread_present'
+        ? (live?.all_probs?.thread_missing ?? 0)
+        : (live?.all_probs?.hole_missing ?? 0);
+      if (cls === expectedClass && conf >= 0.65 && oppMissing < 0.22) {
         return { color: '#52C488', label: 'FEATURE VERIFIED', tone: 'pass' as const };
       }
       if (cls === 'thread_missing' || cls === 'hole_missing') {
         return { color: '#EF6461', label: 'MISSING OPERATION', tone: 'danger' as const };
       }
+      if (cls === expectedClass && (conf < 0.65 || oppMissing >= 0.22)) {
+        return { color: '#F6C177', label: 'BORDERLINE — VERIFY', tone: 'neutral' as const };
+      }
     } else {
       if (cls === 'thread_present' || cls === 'hole_present') {
-        return { color: '#52C488', label: CLASS_LABELS[cls] || cls, tone: 'pass' as const };
+        if (conf >= 0.65 && defectRiskProb < 0.22) {
+          return { color: '#52C488', label: CLASS_LABELS[cls] || cls, tone: 'pass' as const };
+        }
+        return { color: '#F6C177', label: `${CLASS_LABELS[cls] || cls} (Check)`, tone: 'neutral' as const };
       }
       if (cls === 'thread_missing' || cls === 'hole_missing') {
         return { color: '#EF6461', label: CLASS_LABELS[cls] || cls, tone: 'danger' as const };
       }
     }
     return { color: '#C49590', label: CLASS_LABELS[cls] || cls, tone: 'neutral' as const };
-  }, [camConnected, antiSpoofFailed, expectedClass, cls, conf]);
+  }, [camConnected, antiSpoofFailed, expectedClass, cls, conf, defectRiskProb, live?.all_probs]);
 
-  const isFullFrame = !live?.camera?.crop_box_size || live.camera.crop_box_size <= 0;
+  const activeRoiRect = draftRect || live?.camera?.roi_rect || null;
+  const hasCustomRoi = Boolean(activeRoiRect && activeRoiRect.length === 4);
+  const isFullFrame = !hasCustomRoi && (!live?.camera?.crop_box_size || live.camera.crop_box_size <= 0);
+
+  const clientToNorm = (clientX: number, clientY: number) => {
+    const el = frameWrapRef.current;
+    if (!el) return { x: 0, y: 0 };
+    const r = el.getBoundingClientRect();
+    const x = Math.max(0, Math.min(1, (clientX - r.left) / Math.max(1, r.width)));
+    const y = Math.max(0, Math.min(1, (clientY - r.top) / Math.max(1, r.height)));
+    return { x, y };
+  };
+
+  const handleRoiPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (!roiDrawMode || !camConnected) return;
+    e.preventDefault();
+    (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
+    const pt = clientToNorm(e.clientX, e.clientY);
+    setDragOrigin(pt);
+    setDraftRect([pt.x, pt.y, 0.01, 0.01]);
+  };
+
+  const handleRoiPointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (!roiDrawMode || !dragOrigin) return;
+    const pt = clientToNorm(e.clientX, e.clientY);
+    const rx = Math.min(dragOrigin.x, pt.x);
+    const ry = Math.min(dragOrigin.y, pt.y);
+    const rw = Math.abs(pt.x - dragOrigin.x);
+    const rh = Math.abs(pt.y - dragOrigin.y);
+    setDraftRect([rx, ry, rw, rh]);
+  };
+
+  const handleRoiPointerUp = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (!roiDrawMode || !dragOrigin) return;
+    const pt = clientToNorm(e.clientX, e.clientY);
+    const rx = Math.min(dragOrigin.x, pt.x);
+    const ry = Math.min(dragOrigin.y, pt.y);
+    const rw = Math.abs(pt.x - dragOrigin.x);
+    const rh = Math.abs(pt.y - dragOrigin.y);
+    setDragOrigin(null);
+    setDraftRect(null);
+    if (rw >= 0.07 && rh >= 0.07 && onCommitRoiRect) {
+      onCommitRoiRect([
+        Number(rx.toFixed(4)),
+        Number(ry.toFixed(4)),
+        Number(rw.toFixed(4)),
+        Number(rh.toFixed(4)),
+      ]);
+    }
+  };
 
   // Compute proportional ROI box percentage relative to sensor height (when square crop is active)
   const roiPct = useMemo(() => {
@@ -117,19 +188,94 @@ export default function OpticalViewfinder({
       {/* Live Camera Feed */}
       <div style={{ position: 'relative', flex: 1, display: 'flex', alignItems: 'center', justifyContent: 'center', minHeight: minHeight - 64 }}>
         {engineOnline ? (
-          <img
-            key={streamPath}
-            src={`${engineUrl}${streamPath}`}
-            alt="Live Optical Sensor Stream"
+          <div
+            ref={frameWrapRef}
+            onPointerDown={handleRoiPointerDown}
+            onPointerMove={handleRoiPointerMove}
+            onPointerUp={handleRoiPointerUp}
             style={{
-              width: '100%',
-              height: '100%',
+              position: 'relative',
+              display: 'inline-flex',
+              alignItems: 'center',
+              justifyContent: 'center',
+              maxWidth: '100%',
               maxHeight: 560,
-              objectFit: 'contain',
-              display: 'block',
-              userSelect: 'none',
+              cursor: roiDrawMode ? 'crosshair' : 'default',
+              touchAction: roiDrawMode ? 'none' : 'auto',
             }}
-          />
+          >
+            <img
+              key={streamPath}
+              src={`${engineUrl}${streamPath}`}
+              alt="Live Optical Sensor Stream"
+              draggable={false}
+              style={{
+                maxWidth: '100%',
+                maxHeight: 560,
+                width: 'auto',
+                height: 'auto',
+                display: 'block',
+                userSelect: 'none',
+              }}
+            />
+            {/* Exact Pixel-Aligned Per-Camera Focus Zone Overlay */}
+            {camConnected && hasCustomRoi && activeRoiRect && (
+              <div
+                style={{
+                  position: 'absolute',
+                  left: `${activeRoiRect[0] * 100}%`,
+                  top: `${activeRoiRect[1] * 100}%`,
+                  width: `${activeRoiRect[2] * 100}%`,
+                  height: `${activeRoiRect[3] * 100}%`,
+                  border: `2px solid ${draftRect ? '#F6C177' : hudState.color}`,
+                  borderRadius: 6,
+                  boxShadow: '0 0 0 9999px rgba(12, 11, 10, 0.42)',
+                  pointerEvents: 'none',
+                  boxSizing: 'border-box',
+                }}
+              >
+                <span
+                  className="font-mono"
+                  style={{
+                    position: 'absolute',
+                    top: -22,
+                    left: 0,
+                    padding: '2px 7px',
+                    borderRadius: 4,
+                    background: 'rgba(18, 17, 15, 0.86)',
+                    border: `1px solid ${draftRect ? '#F6C177' : hudState.color}`,
+                    color: '#F5F2ED',
+                    fontSize: 9,
+                    letterSpacing: '0.06em',
+                    whiteSpace: 'nowrap',
+                  }}
+                >
+                  {draftRect ? 'DRAGGING FOCUS ZONE...' : `FOCUS ZONE · ${Math.round(activeRoiRect[2] * 100)}%×${Math.round(activeRoiRect[3] * 100)}%`}
+                </span>
+              </div>
+            )}
+            {roiDrawMode && !draftRect && (
+              <div
+                className="font-mono"
+                style={{
+                  position: 'absolute',
+                  bottom: 14,
+                  left: '50%',
+                  transform: 'translateX(-50%)',
+                  padding: '5px 12px',
+                  borderRadius: 999,
+                  background: 'rgba(105, 64, 60, 0.92)',
+                  border: '1px solid #C49590',
+                  color: '#FFF',
+                  fontSize: 11,
+                  pointerEvents: 'none',
+                  whiteSpace: 'nowrap',
+                }}
+              >
+                Click & drag directly over the thread or micro-hole to lock this camera's Focus Zone
+              </div>
+            )}
+          </div>
         ) : (
           <div style={{ textAlign: 'center', padding: 40, color: '#9E9689' }}>
             <WifiOff size={32} strokeWidth={1.5} style={{ margin: '0 auto 14px', opacity: 0.7 }} />
@@ -288,8 +434,8 @@ export default function OpticalViewfinder({
           </div>
         </div>
 
-        {/* Precision Futuristic-Minimalist Optical Reticle Overlay */}
-        {camConnected && (
+        {/* Precision Futuristic-Minimalist Optical Reticle Overlay (hidden when custom Focus Zone is active) */}
+        {camConnected && !hasCustomRoi && !roiDrawMode && (
           <div
             style={{
               position: 'absolute',

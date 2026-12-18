@@ -39,6 +39,8 @@ import {
   updateSlotCameraConfig,
   autoAttachOpticalCameras,
   fetchDatasetStats,
+  fetchDatasetHealth,
+  archiveLegacyDataset,
   fetchDatasetSamples,
   captureDatasetSample,
   uploadDatasetFiles,
@@ -50,7 +52,7 @@ import {
   syncDatasetLocalToRemote,
   deployModelRemoteToLocal,
 } from '@/api/vision.api';
-import type { OpticalLiveState, TrainingStatusResponse } from '@/api/vision.api';
+import type { OpticalLiveState, TrainingStatusResponse, DatasetHealthResponse } from '@/api/vision.api';
 
 interface DatasetClassDef {
   id: string;
@@ -93,6 +95,8 @@ export default function VisionModelStudioPage() {
   const [live, setLive] = useState<OpticalLiveState | null>(null);
   const [cameraOnline, setCameraOnline] = useState(false);
   const [cropSize, setCropSize] = useState(0); // 0 = Full Frame 100% (Capture == Train == Live)
+  const [roiDrawMode, setRoiDrawMode] = useState(false);
+  const [datasetHealth, setDatasetHealth] = useState<DatasetHealthResponse | null>(null);
   const syncedCamRef = React.useRef<string>('');
 
   // Dataset Studio state
@@ -105,11 +109,11 @@ export default function VisionModelStudioPage() {
   // GPU Training Studio state
   const [trainOnline, setTrainOnline] = useState(false);
   const [trainStatus, setTrainStatus] = useState<TrainingStatusResponse | null>(null);
-  const [arch, setArch] = useState('efficientnet_b2');
-  const [imageSize, setImageSize] = useState(384);
+  const [arch, setArch] = useState('convnext_tiny');
+  const [imageSize, setImageSize] = useState(512);
   const [epochs, setEpochs] = useState(25);
-  const [batchSize, setBatchSize] = useState(32);
-  const [learningRate, setLearningRate] = useState(0.0008);
+  const [batchSize, setBatchSize] = useState(24);
+  const [learningRate, setLearningRate] = useState(0.0004);
   const [busyAction, setBusyAction] = useState<string | null>(null);
 
   useEffect(() => {
@@ -153,12 +157,14 @@ export default function VisionModelStudioPage() {
 
   const refreshDataset = useCallback(async () => {
     try {
-      const [statsRes, samplesRes] = await Promise.all([
+      const [statsRes, samplesRes, healthRes] = await Promise.all([
         fetchDatasetStats(cameraUrl),
         fetchDatasetSamples(selectedClass, 36, cameraUrl),
+        fetchDatasetHealth(cameraUrl).catch(() => null),
       ]);
       setCounts(statsRes.counts || {});
       setSamples(samplesRes.samples || []);
+      if (healthRes) setDatasetHealth(healthRes);
     } catch {
       // Camera engine offline
     }
@@ -233,10 +239,45 @@ export default function VisionModelStudioPage() {
 
   const handleCropResize = async (val: number) => {
     setCropSize(val);
+    setRoiDrawMode(false);
     try {
-      await updateSlotCameraConfig(selectedCamera, { crop_box_size: val }, cameraUrl);
+      await updateSlotCameraConfig(selectedCamera, { crop_box_size: val, clear_roi_rect: true }, cameraUrl);
     } catch {
       // ignore
+    }
+  };
+
+  const handleCommitRoiRect = async (rect: [number, number, number, number]) => {
+    setRoiDrawMode(false);
+    setCropSize(0);
+    try {
+      await updateSlotCameraConfig(selectedCamera, { roi_rect: rect, crop_box_size: 0 }, cameraUrl);
+      setStudioNotice({
+        type: 'ok',
+        text: `Locked custom Focus Zone on ${selectedCamera} (${Math.round(rect[2] * 100)}%×${Math.round(rect[3] * 100)}%). Capture & live AI will focus strictly inside this box.`,
+      });
+    } catch {
+      setStudioNotice({ type: 'err', text: `Failed to save Focus Zone on ${selectedCamera}.` });
+    }
+  };
+
+  const handleArchiveLegacyPhotos = async () => {
+    setBusyAction('archive');
+    setStudioNotice(null);
+    try {
+      const res = await archiveLegacyDataset(undefined, cameraUrl);
+      await refreshDataset();
+      setStudioNotice({
+        type: 'ok',
+        text:
+          res.moved > 0
+            ? `Safely archived ${res.moved} old pre-cabinet photo(s) (${res.archived_dates?.join(', ')}) into dataset_archive/. Your current cabinet photos are intact — ready to retrain!`
+            : res.message || 'No legacy photos found to archive.',
+      });
+    } catch (err: any) {
+      setStudioNotice({ type: 'err', text: err?.message || 'Failed to archive legacy dataset photos.' });
+    } finally {
+      setBusyAction(null);
     }
   };
 
@@ -445,6 +486,38 @@ export default function VisionModelStudioPage() {
         </div>
       )}
 
+      {datasetHealth && datasetHealth.legacy_total > 0 && (
+        <div
+          style={{
+            padding: '12px 16px',
+            borderRadius: 10,
+            background: 'rgba(198, 139, 47, 0.1)',
+            border: '1px solid rgba(198, 139, 47, 0.45)',
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            flexWrap: 'wrap',
+            gap: 12,
+          }}
+        >
+          <div style={{ fontSize: 12, color: 'var(--charcoal)', maxWidth: 920 }}>
+            <strong>Dataset Hygiene Alert:</strong> Found{' '}
+            <span className="font-mono" style={{ fontWeight: 700 }}>{datasetHealth.legacy_total}</span> older photo(s) from{' '}
+            <span className="font-mono">{datasetHealth.legacy_dates.join(', ')}</span> mixed with current{' '}
+            <span className="font-mono">{datasetHealth.latest_date}</span> cabinet captures. Mixing old macro close-ups with fixed cabinet shots confuses thread vs. untapped detection.
+          </div>
+          <button
+            type="button"
+            className="btn btn-primary"
+            disabled={busyAction !== null}
+            onClick={handleArchiveLegacyPhotos}
+            style={{ minHeight: 34, padding: '0 14px', fontSize: 12, whiteSpace: 'nowrap' }}
+          >
+            {busyAction === 'archive' ? 'Archiving...' : `Archive ${datasetHealth.legacy_total} Old Photos (Safe Backup)`}
+          </button>
+        </div>
+      )}
+
       {/* ================================================================== */}
       {/* TAB 1: DATASET CAPTURE & CURATION                                  */}
       {/* ================================================================== */}
@@ -458,7 +531,12 @@ export default function VisionModelStudioPage() {
                 live={live}
                 engineOnline={cameraOnline}
                 selectedCamera={selectedCamera}
-                onSelectCamera={setSelectedCamera}
+                onSelectCamera={(cam) => {
+                  setRoiDrawMode(false);
+                  setSelectedCamera(cam);
+                }}
+                roiDrawMode={roiDrawMode}
+                onCommitRoiRect={handleCommitRoiRect}
                 cameraOptions={[
                   {
                     id: 'CAM-1',
@@ -519,6 +597,42 @@ export default function VisionModelStudioPage() {
                         {preset.label}
                       </button>
                     ))}
+                    <button
+                      type="button"
+                      onClick={() => setRoiDrawMode((v) => !v)}
+                      className="font-mono"
+                      title="Draw a custom Focus Box directly over the thread or micro-hole for this camera"
+                      style={{
+                        padding: '3px 9px',
+                        borderRadius: 5,
+                        fontSize: 10,
+                        cursor: 'pointer',
+                        border: roiDrawMode ? '1px solid #F6C177' : '1px solid rgba(196, 149, 144, 0.5)',
+                        background: roiDrawMode ? 'rgba(246, 193, 119, 0.25)' : 'rgba(255,255,255,0.06)',
+                        color: roiDrawMode ? '#FFE9C7' : '#F5F2ED',
+                      }}
+                    >
+                      {roiDrawMode ? 'Cancel Draw' : live?.camera?.roi_rect ? 'Redraw Focus Zone' : 'Set Focus Zone'}
+                    </button>
+                    {live?.camera?.roi_rect && (
+                      <button
+                        type="button"
+                        onClick={() => handleCropResize(0)}
+                        className="font-mono"
+                        title="Reset this camera back to Full Frame 100%"
+                        style={{
+                          padding: '3px 8px',
+                          borderRadius: 5,
+                          fontSize: 10,
+                          cursor: 'pointer',
+                          border: '1px solid rgba(255,255,255,0.2)',
+                          background: 'rgba(255,255,255,0.06)',
+                          color: '#C4BDB2',
+                        }}
+                      >
+                        Reset Full
+                      </button>
+                    )}
                     <button
                       type="button"
                       onClick={handleAutoAttachCamera}
@@ -812,17 +926,19 @@ export default function VisionModelStudioPage() {
               <div>
                 <label style={{ display: 'block', fontSize: 11, color: 'var(--ash)', marginBottom: 4 }}>Backbone</label>
                 <select className="input" value={arch} onChange={(e) => setArch(e.target.value)} disabled={isTrainingActive} style={{ minHeight: 38 }}>
-                  <option value="efficientnet_b2">EfficientNet-B2 (Best Accuracy)</option>
+                  <option value="convnext_tiny">ConvNeXt-Tiny (Industrial Thread/Hole Pro)</option>
+                  <option value="convnext_small">ConvNeXt-Small (Max Precision · RTX 5060 Ti)</option>
+                  <option value="efficientnet_b2">EfficientNet-B2 (Balanced)</option>
                   <option value="mobilenet_v2">MobileNetV2 (Ultra-Fast CPU)</option>
                 </select>
               </div>
               <div>
                 <label style={{ display: 'block', fontSize: 11, color: 'var(--ash)', marginBottom: 4 }}>Resolution</label>
                 <select className="input input-mono" value={imageSize} onChange={(e) => setImageSize(Number(e.target.value))} disabled={isTrainingActive} style={{ minHeight: 38 }}>
-                  <option value={384}>384 x 384 px (Best Thread Detail)</option>
+                  <option value={512}>512 x 512 px (Best Thread &amp; Micro-Hole)</option>
+                  <option value={384}>384 x 384 px (High Detail)</option>
                   <option value={320}>320 x 320 px (Balanced)</option>
-                  <option value={260}>260 x 260 px</option>
-                  <option value={224}>224 x 224 px (Fastest)</option>
+                  <option value={224}>224 x 224 px (Fastest CPU)</option>
                 </select>
               </div>
               <div>

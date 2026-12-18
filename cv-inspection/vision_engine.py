@@ -19,6 +19,7 @@ import base64
 import io
 import json
 import os
+import shutil
 import threading
 import time
 import zipfile
@@ -85,6 +86,7 @@ class OpticalPipeline:
         self.source: str = initial_source
         self._auto_fallback_bluefox: bool = (initial_source or "").strip().lower() in ("bluefox", "bluefox:0", "bluefox:auto")
         self.crop_box_size: int = crop_box_size  # 0 = Full Frame 100% (recommended for fixed cabinet cameras)
+        self.roi_rect: Optional[List[float]] = None  # Optional normalized [x, y, w, h] focus box (0..1)
         self.barcode_mode: str = barcode_mode  # "both" (camera + hardware scanner), "scanner", or "camera"
         self.scanner_port: Optional[str] = scanner_port
         self.auto_exposure: bool = True
@@ -238,6 +240,8 @@ class OpticalPipeline:
         exposure_us: Optional[int] = None,
         auto_wb: Optional[bool] = None,
         crop_box_size: Optional[int] = None,
+        roi_rect: Optional[List[float]] = None,
+        clear_roi_rect: bool = False,
     ):
         need_reopen = False
         if source is not None and source.strip() != self.source:
@@ -252,6 +256,21 @@ class OpticalPipeline:
         if crop_box_size is not None:
             val = int(crop_box_size)
             self.crop_box_size = 0 if val <= 0 else max(240, min(1800, val))
+        if clear_roi_rect:
+            self.roi_rect = None
+        elif roi_rect is not None:
+            if len(roi_rect) == 4:
+                rx = max(0.0, min(0.95, float(roi_rect[0])))
+                ry = max(0.0, min(0.95, float(roi_rect[1])))
+                rw = max(0.05, min(1.0 - rx, float(roi_rect[2])))
+                rh = max(0.05, min(1.0 - ry, float(roi_rect[3])))
+                if rx <= 0.005 and ry <= 0.005 and rw >= 0.99 and rh >= 0.99:
+                    self.roi_rect = None
+                else:
+                    self.roi_rect = [round(rx, 4), round(ry, 4), round(rw, 4), round(rh, 4)]
+                    self.crop_box_size = 0
+            else:
+                self.roi_rect = None
 
         # Apply live exposure/WB on BlueFoxCamera if already open
         if not need_reopen and self.cap is not None:
@@ -526,75 +545,92 @@ class OpticalPipeline:
     def _inference_loop(self):
         last_infer_seq = -1
         while self._running:
-            with self._lock:
-                cur_seq = self._frame_seq
-                frame = None if self._frame is None else self._frame.copy()
-            if frame is None or cur_seq == last_infer_seq:
-                time.sleep(0.08)
-                continue
-            last_infer_seq = cur_seq
+            try:
+                with self._lock:
+                    cur_seq = self._frame_seq
+                    frame = None if self._frame is None else self._frame.copy()
+                if frame is None or cur_seq == last_infer_seq:
+                    time.sleep(0.08)
+                    continue
+                last_infer_seq = cur_seq
 
-            t0 = time.perf_counter()
-            res = self.classifier.classify(
-                frame, crop_center=(self.crop_box_size > 0), crop_box_size=self.crop_box_size
-            )
-            part_ver = self.classifier.verify_part_identity(frame)
-            roi = self.get_roi_crop(frame)
-            focus_score = compute_focus_sharpness(roi)
+                t0 = time.perf_counter()
+                roi_tuple = tuple(self.roi_rect) if self.roi_rect else None
+                res = self.classifier.classify(
+                    frame,
+                    crop_center=(self.crop_box_size > 0 and roi_tuple is None),
+                    crop_box_size=self.crop_box_size,
+                    roi_rect=roi_tuple,
+                )
+                part_ver = self.classifier.verify_part_identity(frame)
+                roi = self.get_roi_crop(frame)
+                focus_score = compute_focus_sharpness(roi)
 
-            # Motion Stability Detection (prevents false alerts while operator seats part in fixture)
-            gray_small = cv2.cvtColor(cv2.resize(roi, (160, 160)), cv2.COLOR_BGR2GRAY)
-            motion_score = 0.0
-            if self._prev_gray_small is not None:
-                diff = cv2.absdiff(gray_small, self._prev_gray_small)
-                motion_score = round(float(diff.mean()), 2)
-            self._prev_gray_small = gray_small
-            is_stable = motion_score < 4.5
+                # Motion Stability Detection (prevents false alerts while operator seats part in fixture)
+                gray_small = cv2.cvtColor(cv2.resize(roi, (160, 160)), cv2.COLOR_BGR2GRAY)
+                motion_score = 0.0
+                if self._prev_gray_small is not None:
+                    diff = cv2.absdiff(gray_small, self._prev_gray_small)
+                    motion_score = round(float(diff.mean()), 2)
+                self._prev_gray_small = gray_small
+                is_stable = motion_score < 4.5
 
-            # Part Presence: true when ROI is NOT background/wrong_part and anti-spoof passes
-            part_present = (
-                res.class_name != "background"
-                and not res.is_wrong_part
-                and (not part_ver.enabled or part_ver.is_verified)
-            )
-            inf_ms = round((time.perf_counter() - t0) * 1000.0, 1)
+                # Part Presence: true when ROI is NOT background/wrong_part and anti-spoof passes
+                part_present = (
+                    res.class_name != "background"
+                    and not res.is_wrong_part
+                    and (not part_ver.enabled or part_ver.is_verified)
+                )
+                inf_ms = round((time.perf_counter() - t0) * 1000.0, 1)
 
-            with self._lock:
-                self._live_state = {
-                    "class_name": res.class_name,
-                    "confidence": round(res.confidence, 4),
-                    "all_probs": {k: round(v, 4) for k, v in res.all_probs.items()},
-                    "is_hole": res.is_hole,
-                    "is_threaded": res.is_threaded,
-                    "is_wrong_part": res.is_wrong_part,
-                    "part_present": part_present,
-                    "motion_score": motion_score,
-                    "is_stable": is_stable,
-                    "focus_score": focus_score,
-                    "part_identity": {
-                        "enabled": part_ver.enabled,
-                        "is_verified": part_ver.is_verified,
-                        "similarity": part_ver.similarity,
-                        "threshold": part_ver.threshold,
-                        "status_label": part_ver.status_label,
-                    },
-                    "data_matrix": self._last_dm_value,
-                    "data_matrix_ts": self._last_dm_ts,
-                    "barcode_mode": self.barcode_mode,
-                    "inference_ms": inf_ms,
-                    "timestamp": time.time(),
-                }
+                with self._lock:
+                    self._live_state = {
+                        "class_name": res.class_name,
+                        "confidence": round(res.confidence, 4),
+                        "all_probs": {k: round(v, 4) for k, v in res.all_probs.items()},
+                        "is_hole": res.is_hole,
+                        "is_threaded": res.is_threaded,
+                        "is_wrong_part": res.is_wrong_part,
+                        "part_present": part_present,
+                        "motion_score": motion_score,
+                        "is_stable": is_stable,
+                        "focus_score": focus_score,
+                        "part_identity": {
+                            "enabled": part_ver.enabled,
+                            "is_verified": part_ver.is_verified,
+                            "similarity": part_ver.similarity,
+                            "threshold": part_ver.threshold,
+                            "status_label": part_ver.status_label,
+                        },
+                        "data_matrix": self._last_dm_value,
+                        "data_matrix_ts": self._last_dm_ts,
+                        "barcode_mode": self.barcode_mode,
+                        "inference_ms": inf_ms,
+                        "timestamp": time.time(),
+                    }
 
-            time.sleep(0.9 if self._is_background_throttled() else 0.08)
+                time.sleep(0.9 if self._is_background_throttled() else 0.08)
+            except Exception as exc:
+                # Never allow a transient exception or model hot-reload to kill the AI inference thread!
+                print(f"  [AI-LOOP] Recoverable error on {self.source}: {exc}")
+                time.sleep(0.35)
 
     def get_frame(self) -> Optional[np.ndarray]:
         with self._lock:
             return None if self._frame is None else self._frame.copy()
 
     def get_roi_crop(self, frame: np.ndarray) -> np.ndarray:
+        h, w = frame.shape[:2]
+        if self.roi_rect is not None and len(self.roi_rect) == 4:
+            rx, ry, rw, rh = [float(v) for v in self.roi_rect]
+            if rw > 0.04 and rh > 0.04 and not (rx <= 0.005 and ry <= 0.005 and rw >= 0.99 and rh >= 0.99):
+                x1 = max(0, min(w - 16, int(round(rx * w))))
+                y1 = max(0, min(h - 16, int(round(ry * h))))
+                x2 = max(x1 + 16, min(w, int(round((rx + rw) * w))))
+                y2 = max(y1 + 16, min(h, int(round((ry + rh) * h))))
+                return frame[y1:y2, x1:x2].copy()
         if self.crop_box_size <= 0:
             return frame.copy()
-        h, w = frame.shape[:2]
         cx, cy = w // 2, h // 2
         half = min(self.crop_box_size // 2, h // 2, w // 2)
         return frame[cy - half : cy + half, cx - half : cx + half].copy()
@@ -616,6 +652,7 @@ class OpticalPipeline:
             "exposure_us": self.exposure_us,
             "auto_wb": self.auto_wb,
             "crop_box_size": self.crop_box_size,
+            "roi_rect": self.roi_rect,
             "last_error": self.last_error,
         }
         state["model"] = self.classifier.get_metadata()
@@ -689,11 +726,11 @@ class TrainingController:
 
     def start(
         self,
-        arch: str = "efficientnet_b2",
-        image_size: int = 320,
+        arch: str = "convnext_tiny",
+        image_size: int = 512,
         epochs: int = 25,
-        batch_size: int = 32,
-        learning_rate: float = 0.0008,
+        batch_size: int = 24,
+        learning_rate: float = 0.0004,
     ) -> Dict[str, Any]:
         if self.is_running():
             raise HTTPException(status_code=409, detail="Training job is already running.")
@@ -761,6 +798,40 @@ CAMERA_SLOTS_FILE = os.environ.get(
     "VISION_CAMERA_SLOTS_FILE",
     os.path.join(os.path.dirname(os.path.abspath(__file__)), "camera_slots.json"),
 )
+CAMERA_ROI_FILE = os.environ.get(
+    "VISION_CAMERA_ROI_FILE",
+    os.path.join(os.path.dirname(os.path.abspath(__file__)), "camera_roi.json"),
+)
+
+
+def _load_saved_roi_map() -> Dict[str, List[float]]:
+    try:
+        if os.path.isfile(CAMERA_ROI_FILE):
+            with open(CAMERA_ROI_FILE, "r", encoding="utf-8") as f:
+                data = json.load(f)
+            if isinstance(data, dict):
+                out: Dict[str, List[float]] = {}
+                for k, v in data.items():
+                    if isinstance(v, list) and len(v) == 4:
+                        out[str(k).upper()] = [float(x) for x in v]
+                return out
+    except Exception:
+        pass
+    return {}
+
+
+def _save_slot_roi(slot_key: str, roi_rect: Optional[List[float]]) -> None:
+    try:
+        cur = _load_saved_roi_map()
+        key = slot_key.upper()
+        if roi_rect is None:
+            cur.pop(key, None)
+        else:
+            cur[key] = [round(float(x), 4) for x in roi_rect]
+        with open(CAMERA_ROI_FILE, "w", encoding="utf-8") as f:
+            json.dump(cur, f, indent=2)
+    except Exception:
+        pass
 
 
 def _load_saved_slot_map() -> Dict[str, str]:
@@ -845,7 +916,10 @@ if not _extra_cams_env and INITIAL_CAM.lower().startswith("bluefox"):
         print(f"  [HUB-AUTO] Discovered {len(_boot_bf)} mvBlueFOX camera(s) across USB/Hub: {_boot_slot_plan}")
 
 _cam1_source = _boot_slot_plan.get("CAM-1", INITIAL_CAM)
+_saved_rois = _load_saved_roi_map()
 pipeline = OpticalPipeline(initial_source=_cam1_source)
+if "CAM-1" in _saved_rois:
+    pipeline.configure(roi_rect=_saved_rois["CAM-1"])
 trainer = TrainingController(pipeline)
 
 # 4-Camera Quad Station Registry (CAM-1..CAM-4 share one AI classifier instance -> 4x faster & saves ~1.2GB RAM!)
@@ -858,22 +932,28 @@ if _extra_cams_env:
             if slot == "CAM-1":
                 pipeline.configure(source=parts[idx])
             elif parts[idx].lower() not in ("none", "off", ""):
-                quad_pipelines[slot] = OpticalPipeline(
+                qp = OpticalPipeline(
                     initial_source=parts[idx],
                     crop_box_size=pipeline.crop_box_size,
                     barcode_mode="scanner",
                     shared_classifier=pipeline.classifier,
                 )
+                if slot in _saved_rois:
+                    qp.configure(roi_rect=_saved_rois[slot])
+                quad_pipelines[slot] = qp
 else:
     for _slot in QUAD_SLOTS[1:]:
         _src = _boot_slot_plan.get(_slot)
         if _src:
-            quad_pipelines[_slot] = OpticalPipeline(
+            qp = OpticalPipeline(
                 initial_source=_src,
                 crop_box_size=pipeline.crop_box_size,
                 barcode_mode="scanner",
                 shared_classifier=pipeline.classifier,
             )
+            if _slot in _saved_rois:
+                qp.configure(roi_rect=_saved_rois[_slot])
+            quad_pipelines[_slot] = qp
 
 
 def _build_camera_inventory(include_usb: bool = False, force_refresh: bool = False) -> Dict[str, Any]:
@@ -987,6 +1067,8 @@ class CameraConfigRequest(BaseModel):
     exposure_us: Optional[int] = None
     auto_wb: Optional[bool] = None
     crop_box_size: Optional[int] = None
+    roi_rect: Optional[List[float]] = None
+    clear_roi_rect: bool = False
     barcode_mode: Optional[str] = None
 
 
@@ -997,12 +1079,16 @@ class CaptureRequest(BaseModel):
     slot: str = "CAM-1"
 
 
+class ArchiveLegacyRequest(BaseModel):
+    date_prefix: Optional[str] = None
+
+
 class TrainStartRequest(BaseModel):
-    arch: str = "efficientnet_b2"
-    image_size: int = 320
+    arch: str = "convnext_tiny"
+    image_size: int = 512
     epochs: int = 25
-    batch_size: int = 32
-    learning_rate: float = 0.0008
+    batch_size: int = 24
+    learning_rate: float = 0.0004
 
 
 def _encode_jpeg_b64(bgr: np.ndarray, max_dim: int = 960, quality: int = 82) -> str:
@@ -1090,8 +1176,12 @@ def ai_snapshot(slot: str = Query("CAM-1")):
     if frame is None:
         raise HTTPException(status_code=503, detail=f"Camera {slot_key} is not streaming frames.")
 
+    roi_tuple = tuple(active_p.roi_rect) if active_p.roi_rect else None
     res = active_p.classifier.classify(
-        frame, crop_center=(active_p.crop_box_size > 0), crop_box_size=active_p.crop_box_size
+        frame,
+        crop_center=(active_p.crop_box_size > 0 and roi_tuple is None),
+        crop_box_size=active_p.crop_box_size,
+        roi_rect=roi_tuple,
     )
     part_ver = active_p.classifier.verify_part_identity(frame)
     roi = active_p.get_roi_crop(frame)
@@ -1125,7 +1215,11 @@ def update_camera_config(req: CameraConfigRequest):
         exposure_us=req.exposure_us,
         auto_wb=req.auto_wb,
         crop_box_size=req.crop_box_size,
+        roi_rect=req.roi_rect,
+        clear_roi_rect=req.clear_roi_rect,
     )
+    if req.clear_roi_rect or req.roi_rect is not None:
+        _save_slot_roi("CAM-1", pipeline.roi_rect)
     time.sleep(0.2)
     return pipeline.get_live_state()["camera"]
 
@@ -1196,7 +1290,11 @@ def configure_quad_slot(slot: str, req: CameraConfigRequest):
             exposure_us=req.exposure_us,
             auto_wb=req.auto_wb,
             crop_box_size=req.crop_box_size,
+            roi_rect=req.roi_rect,
+            clear_roi_rect=req.clear_roi_rect,
         )
+    if req.clear_roi_rect or req.roi_rect is not None:
+        _save_slot_roi(slot_key, p.roi_rect)
     if req.source and req.source.lower().startswith("bluefox:"):
         tok = req.source.split(":", 1)[1].strip()
         if len(tok) >= 4:
@@ -1311,6 +1409,100 @@ def dataset_stats():
     }
 
 
+def _extract_date_token(fname: str) -> str:
+    for tok in fname.split("_"):
+        if len(tok) == 8 and tok.isdigit() and tok.startswith("20"):
+            return tok
+    return "unknown"
+
+
+@app.get("/api/dataset/health")
+def dataset_health():
+    """Analyze dataset dates, class balance, and legacy pre-cabinet macro contamination."""
+    scan = scan_dataset(DATASET_DIR)
+    all_dates = set()
+    by_class_dates: Dict[str, Dict[str, int]] = {}
+    for cls in TRAINABLE_CLASSES:
+        dcounts: Dict[str, int] = {}
+        for fpath in scan["samples_by_class"].get(cls, []):
+            dt = _extract_date_token(os.path.basename(fpath))
+            dcounts[dt] = dcounts.get(dt, 0) + 1
+            if dt != "unknown":
+                all_dates.add(dt)
+        by_class_dates[cls] = dcounts
+
+    sorted_dates = sorted(all_dates)
+    latest_date = sorted_dates[-1] if sorted_dates else None
+    legacy_dates = [d for d in sorted_dates if latest_date and d < latest_date]
+    legacy_total = sum(
+        cnt
+        for dmap in by_class_dates.values()
+        for dt, cnt in dmap.items()
+        if dt in legacy_dates
+    )
+
+    warnings: List[str] = []
+    if legacy_total > 0 and latest_date:
+        warnings.append(
+            f"Found {legacy_total} older photos from {', '.join(legacy_dates)} mixed with current {latest_date} cabinet photos. "
+            "Mixing handheld macro shots with fixed cabinet views causes scale shortcuts — archive old sessions before retraining."
+        )
+    active_counts = [scan["counts"][c] for c in scan["active_classes"] if scan["counts"][c] > 0]
+    if len(active_counts) >= 2 and max(active_counts) > 3 * min(active_counts):
+        warnings.append(
+            f"Class imbalance detected ({min(active_counts)} min vs {max(active_counts)} max). "
+            "Auto class-balanced sampling is enabled during training, and adding more defect samples will further boost reliability."
+        )
+
+    return {
+        "latest_date": latest_date,
+        "legacy_dates": legacy_dates,
+        "legacy_total": legacy_total,
+        "by_class_dates": by_class_dates,
+        "warnings": warnings,
+    }
+
+
+@app.post("/api/dataset/archive-legacy")
+def archive_legacy_dataset(req: ArchiveLegacyRequest):
+    """Safely move legacy date-batch images out of dataset/ into dataset_archive/ (never deletes)."""
+    health = dataset_health()
+    target_dates = [req.date_prefix.strip()] if (req.date_prefix and req.date_prefix.strip()) else health["legacy_dates"]
+    if not target_dates:
+        return {"moved": 0, "archive_dir": None, "message": "No legacy dates found to archive.", "stats": dataset_stats()}
+
+    archive_root = os.path.join(
+        os.path.dirname(os.path.abspath(DATASET_DIR)),
+        "dataset_archive",
+        f"legacy_{'_'.join(target_dates)}_{datetime.now().strftime('%Y%m%d_%H%M%S')}",
+    )
+    moved = 0
+    moved_by_class: Dict[str, int] = {}
+    for cls in TRAINABLE_CLASSES:
+        src_dir = os.path.join(DATASET_DIR, cls)
+        if not os.path.isdir(src_dir):
+            continue
+        for fname in list(os.listdir(src_dir)):
+            if not fname.lower().endswith((".jpg", ".jpeg", ".png", ".bmp", ".webp")):
+                continue
+            dt = _extract_date_token(fname)
+            if dt in target_dates:
+                dst_dir = os.path.join(archive_root, cls)
+                os.makedirs(dst_dir, exist_ok=True)
+                shutil.move(os.path.join(src_dir, fname), os.path.join(dst_dir, fname))
+                moved += 1
+                moved_by_class[cls] = moved_by_class.get(cls, 0) + 1
+
+    return {
+        "moved": moved,
+        "moved_by_class": moved_by_class,
+        "archived_dates": target_dates,
+        "archive_dir": archive_root,
+        "stats": dataset_stats(),
+        "health": dataset_health(),
+    }
+
+
 @app.get("/api/dataset/samples/{class_name}")
 def dataset_samples(class_name: str, limit: int = Query(48, ge=1, le=200)):
     if class_name not in VALID_DATASET_CLASSES:
@@ -1356,10 +1548,10 @@ def dataset_capture(req: CaptureRequest):
         if frame is None:
             raise HTTPException(status_code=503, detail=f"Camera {slot_key} is not streaming frames.")
 
-        # Full-frame for Part Reference Anti-Spoof; precision center ROI crop for feature classes
+        # Full-frame for Part Reference Anti-Spoof; exact camera ROI/Full-Frame for feature classes
         img_to_save = frame if req.class_name == PART_REFERENCE_DIR else active_p.get_roi_crop(frame)
         ts = datetime.now().strftime("%Y%m%d_%H%M%S_%f")[:-3]
-        fname = f"{req.class_name}_{ts}_{i:02d}.jpg"
+        fname = f"{slot_key}_{req.class_name}_{ts}_{i:02d}.jpg"
         fpath = os.path.join(folder, fname)
         cv2.imwrite(fpath, img_to_save, [int(cv2.IMWRITE_JPEG_QUALITY), 95])
         saved.append(fname)

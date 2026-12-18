@@ -33,11 +33,17 @@ import numpy as np
 import torch
 import torch.nn as nn
 import torch.optim as optim
-from torch.utils.data import Dataset, DataLoader
+from torch.utils.data import Dataset, DataLoader, WeightedRandomSampler
 from torchvision import transforms
 from PIL import Image
 
-from ai_classifier import build_backbone, enhance_thread_contrast, extract_backbone_embedding, generate_gradcam_overlay
+from ai_classifier import (
+    build_backbone,
+    enhance_thread_contrast,
+    preprocess_optical_rgb,
+    extract_backbone_embedding,
+    generate_gradcam_overlay,
+)
 try:
     from model_security import encrypt_file_to_vault
 except Exception:
@@ -80,24 +86,79 @@ def _tensor_to_bgr(tensor: torch.Tensor) -> np.ndarray:
     return cv2.cvtColor(arr, cv2.COLOR_RGB2BGR)
 
 
+def apply_anti_shortcut_photo_aug(bgr: np.ndarray) -> np.ndarray:
+    """
+    Physical shop-floor lighting & anti-shortcut augmentation applied BEFORE
+    optical metrology preprocessing:
+      1. Random directional lighting gradient (left/right/top/bottom glare & shadow)
+         -> prevents memorizing bright room walls or dark cabinet corners as shortcuts.
+      2. Random global exposure/gamma/contrast swing
+         -> ensures dark underside cameras (CAM-2/CAM-3) generalize across lamp levels.
+      3. Occasional mild optical blur / sensor noise
+         -> builds resilience to slight lens focus drift.
+    """
+    out = bgr.astype(np.float32)
+    h, w = out.shape[:2]
+
+    # 1. Directional lighting ramp (destroys bright-left vs dark-left background shortcuts)
+    if np.random.rand() < 0.75:
+        angle = np.random.uniform(0.0, 2.0 * np.pi)
+        strength = np.random.uniform(0.18, 0.48)
+        xs = np.linspace(-1.0, 1.0, w, dtype=np.float32)
+        ys = np.linspace(-1.0, 1.0, h, dtype=np.float32)
+        ramp = np.cos(angle) * xs[None, :] + np.sin(angle) * ys[:, None]
+        gain = np.clip(1.0 + strength * ramp, 0.45, 1.65)
+        out *= gain[:, :, None]
+
+    # 2. Global exposure / contrast / gamma shift
+    if np.random.rand() < 0.80:
+        alpha = np.random.uniform(0.72, 1.32)
+        beta = np.random.uniform(-24.0, 24.0)
+        out = out * alpha + beta
+        gamma = np.random.uniform(0.72, 1.42)
+        out = np.clip(out, 0.0, 255.0)
+        out = 255.0 * np.power(out / 255.0, gamma)
+
+    out_u8 = np.clip(out, 0.0, 255.0).astype(np.uint8)
+
+    # 3. Occasional subtle focus blur or sensor grain
+    r = np.random.rand()
+    if r < 0.18:
+        k = int(np.random.choice([3, 5]))
+        out_u8 = cv2.GaussianBlur(out_u8, (k, k), 0)
+    elif r < 0.32:
+        noise = np.random.normal(0.0, np.random.uniform(3.0, 9.0), out_u8.shape).astype(np.float32)
+        out_u8 = np.clip(out_u8.astype(np.float32) + noise, 0.0, 255.0).astype(np.uint8)
+
+    return out_u8
+
+
 class ListImageDataset(Dataset):
-    def __init__(self, samples: List[Tuple[str, int]], transform=None, apply_thread_enhance: bool = True):
+    def __init__(
+        self,
+        samples: List[Tuple[str, int]],
+        transform=None,
+        apply_thread_enhance: bool = True,
+        preprocess_mode: str = "metrology_v2",
+        is_train: bool = False,
+    ):
         self.samples = samples
         self.transform = transform
         self.apply_thread_enhance = apply_thread_enhance
+        self.preprocess_mode = preprocess_mode if apply_thread_enhance else "raw"
+        self.is_train = is_train
 
     def __len__(self):
         return len(self.samples)
 
     def __getitem__(self, idx):
         path, label = self.samples[idx]
-        if self.apply_thread_enhance:
-            bgr = cv2.imread(path)
-            if bgr is not None:
-                bgr = enhance_thread_contrast(bgr)
-                img = Image.fromarray(cv2.cvtColor(bgr, cv2.COLOR_BGR2RGB))
-            else:
-                img = Image.open(path).convert("RGB")
+        bgr = cv2.imread(path)
+        if bgr is not None:
+            if self.is_train:
+                bgr = apply_anti_shortcut_photo_aug(bgr)
+            rgb = preprocess_optical_rgb(bgr, mode=self.preprocess_mode)
+            img = Image.fromarray(rgb)
         else:
             img = Image.open(path).convert("RGB")
         if self.transform is not None:
@@ -140,26 +201,79 @@ def scan_dataset(dataset_dir: str = DATASET_DIR) -> Dict[str, Any]:
     }
 
 
+def _extract_burst_key(filepath: str) -> str:
+    """Group burst-captured frames taken within the same minute so near-duplicates don't leak into val."""
+    bn = os.path.basename(filepath)
+    parts = bn.split("_")
+    for i, tok in enumerate(parts):
+        if len(tok) == 8 and tok.isdigit() and tok.startswith("20"):
+            hhmm = parts[i + 1][:4] if (i + 1 < len(parts) and len(parts[i + 1]) >= 4 and parts[i + 1][:4].isdigit()) else "0000"
+            return f"{tok}_{hhmm}"
+    return "ungrouped"
+
+
 def stratified_split(
     samples_by_class: Dict[str, List[str]],
     active_classes: List[str],
     train_ratio: float = 0.8,
     seed: int = 42,
 ) -> Tuple[List[Tuple[str, int]], List[Tuple[str, int]]]:
+    """
+    Burst-aware stratified split:
+      - When a class has >= 4 capture bursts, holds out entire bursts for validation so
+        near-identical frames captured 170ms apart never leak across train and val.
+      - When a class has fewer bursts, holds out the contiguous tail 20% of each burst
+        rather than random interleaved frames.
+    """
     rng = np.random.default_rng(seed)
     train_samples: List[Tuple[str, int]] = []
     val_samples: List[Tuple[str, int]] = []
 
     for label_idx, cls in enumerate(active_classes):
-        files = list(samples_by_class[cls])
-        rng.shuffle(files)
+        files = sorted(samples_by_class[cls])
         n = len(files)
-        val_n = max(1, int(round(n * (1.0 - train_ratio))))
-        if n - val_n < 1:
-            val_n = 1
-        for f in files[val_n:]:
+        target_val = max(1, int(round(n * (1.0 - train_ratio))))
+        if n - target_val < 1:
+            target_val = 1
+
+        # Group by 1-minute capture burst
+        bursts: Dict[str, List[str]] = {}
+        for f in files:
+            bursts.setdefault(_extract_burst_key(f), []).append(f)
+
+        burst_keys = list(bursts.keys())
+        cls_val: List[str] = []
+        cls_train: List[str] = []
+
+        if len(burst_keys) >= 4:
+            rng.shuffle(burst_keys)
+            for bk in burst_keys:
+                bfiles = bursts[bk]
+                if len(cls_val) < target_val and (len(cls_val) + len(bfiles)) <= max(target_val + 12, int(n * 0.35)):
+                    cls_val.extend(bfiles)
+                else:
+                    cls_train.extend(bfiles)
+            if not cls_val or not cls_train:
+                cls_val = []
+                cls_train = []
+
+        if not cls_val:
+            # Contiguous tail holdout per burst (no interleaved 170ms duplicate leakage)
+            for bk in sorted(bursts.keys()):
+                bfiles = sorted(bursts[bk])
+                if len(bfiles) <= 2:
+                    cls_train.extend(bfiles)
+                else:
+                    vn = max(1, int(round(len(bfiles) * (1.0 - train_ratio))))
+                    cls_train.extend(bfiles[:-vn])
+                    cls_val.extend(bfiles[-vn:])
+            if not cls_val:
+                cls_val = files[-target_val:]
+                cls_train = files[:-target_val]
+
+        for f in cls_train:
             train_samples.append((f, label_idx))
-        for f in files[:val_n]:
+        for f in cls_val:
             val_samples.append((f, label_idx))
 
     return train_samples, val_samples
@@ -338,17 +452,18 @@ def run_training(
         emit(state["error"])
         return state
 
-    emit(f"Initialized {arch} ({image_size}px) on {gpu_name} | Classes: {active_classes} | Total: {scan['total_trainable']}")
+    emit(
+        f"Initialized {arch} ({image_size}px, Optical Metrology v2) on {gpu_name} | "
+        f"Classes: {active_classes} | Total: {scan['total_trainable']}"
+    )
 
     train_transform = transforms.Compose([
-        transforms.Resize((image_size, image_size)),
-        transforms.RandomHorizontalFlip(),
-        transforms.RandomVerticalFlip(),
-        transforms.RandomRotation(180),
-        transforms.ColorJitter(brightness=0.45, contrast=0.45, saturation=0.22),
-        transforms.RandomAffine(degrees=0, translate=(0.08, 0.08), scale=(0.85, 1.15)),
+        transforms.RandomResizedCrop(image_size, scale=(0.76, 1.0), ratio=(0.88, 1.14)),
+        transforms.RandomHorizontalFlip(p=0.5),
+        transforms.RandomRotation(18),
         transforms.ToTensor(),
         transforms.Normalize(mean=[0.485, 0.456, 0.406], std=[0.229, 0.224, 0.225]),
+        transforms.RandomErasing(p=0.35, scale=(0.03, 0.16), ratio=(0.3, 3.3), value=0.0),
     ])
     val_transform = transforms.Compose([
         transforms.Resize((image_size, image_size)),
@@ -356,49 +471,79 @@ def run_training(
         transforms.Normalize(mean=[0.485, 0.456, 0.406], std=[0.229, 0.224, 0.225]),
     ])
 
+    preprocess_mode = "metrology_v2"
     train_samples, val_samples = stratified_split(scan["samples_by_class"], active_classes, train_ratio=0.8)
-    train_ds = ListImageDataset(train_samples, transform=train_transform, apply_thread_enhance=True)
-    val_ds = ListImageDataset(val_samples, transform=val_transform, apply_thread_enhance=True)
+    train_ds = ListImageDataset(
+        train_samples,
+        transform=train_transform,
+        apply_thread_enhance=True,
+        preprocess_mode=preprocess_mode,
+        is_train=True,
+    )
+    val_ds = ListImageDataset(
+        val_samples,
+        transform=val_transform,
+        apply_thread_enhance=True,
+        preprocess_mode=preprocess_mode,
+        is_train=False,
+    )
 
     # Safe worker count across Windows & Ubuntu
     workers = 4 if (device.type == "cuda" and os.name != "nt") else 0
     pin = device.type == "cuda"
     eff_batch = min(batch_size, max(4, len(train_ds)))
 
-    train_loader = DataLoader(train_ds, batch_size=eff_batch, shuffle=True, num_workers=workers, pin_memory=pin)
+    # Class-balanced sampling so 6x larger majority classes (thread_present) never drown out defects!
+    train_label_counts = np.bincount([lbl for _, lbl in train_samples], minlength=len(active_classes)).astype(np.float64)
+    per_sample_weights = [1.0 / max(1.0, train_label_counts[lbl]) for _, lbl in train_samples]
+    sampler = WeightedRandomSampler(
+        weights=torch.as_tensor(per_sample_weights, dtype=torch.double),
+        num_samples=len(train_samples),
+        replacement=True,
+    )
+
+    train_loader = DataLoader(train_ds, batch_size=eff_batch, sampler=sampler, num_workers=workers, pin_memory=pin)
     val_loader = DataLoader(val_ds, batch_size=eff_batch, shuffle=False, num_workers=workers, pin_memory=pin)
 
     num_classes = len(active_classes)
     model = build_backbone(arch, num_classes, pretrained=True).to(device)
 
-    # 2-Phase Transfer Learning: keep stem frozen, fine-tune deeper feature blocks with lower LR
+    # 3-Tier Discriminative Fine-Tuning: UNFREEZE early high-resolution micro-texture blocks
+    # at gentle LR so the network learns crisp 2px internal M6 helical threads vs smooth drill lines!
     total_blocks = len(model.features)
-    freeze_until = int(total_blocks * 0.40)
-    backbone_params = []
+    split_early = max(1, int(total_blocks * 0.38))
+    early_params = []
+    deep_params = []
     head_params = list(model.classifier.parameters())
     for idx_b, block in enumerate(model.features):
-        if idx_b < freeze_until:
-            for p in block.parameters():
-                p.requires_grad = False
+        for p in block.parameters():
+            p.requires_grad = True
+        if idx_b < split_early:
+            early_params.extend(block.parameters())
         else:
-            backbone_params.extend(block.parameters())
+            deep_params.extend(block.parameters())
 
-    # Class-weighted CrossEntropy with subtle label smoothing (prevents overconfident false alerts)
-    cls_counts = np.array([max(1, scan["counts"][c]) for c in active_classes], dtype=np.float32)
-    cls_weights = cls_counts.sum() / (num_classes * cls_counts)
+    # Defect-safety loss weights: penalize missed defects (false greens) 1.25x harder!
+    defect_weights = []
+    for cname in active_classes:
+        if cname in ("thread_missing", "hole_missing", "wrong_part"):
+            defect_weights.append(1.25)
+        else:
+            defect_weights.append(1.0)
     criterion = nn.CrossEntropyLoss(
-        weight=torch.tensor(cls_weights, dtype=torch.float32, device=device),
-        label_smoothing=0.05,
+        weight=torch.tensor(defect_weights, dtype=torch.float32, device=device),
+        label_smoothing=0.04,
     )
 
     optimizer = optim.AdamW(
         [
-            {"params": backbone_params, "lr": learning_rate * 0.35},
+            {"params": early_params, "lr": learning_rate * 0.15},
+            {"params": deep_params, "lr": learning_rate * 0.40},
             {"params": head_params, "lr": learning_rate},
         ],
-        weight_decay=1e-4,
+        weight_decay=2e-4,
     )
-    scheduler = optim.lr_scheduler.CosineAnnealingLR(optimizer, T_max=max(1, epochs), eta_min=learning_rate * 0.04)
+    scheduler = optim.lr_scheduler.CosineAnnealingLR(optimizer, T_max=max(1, epochs), eta_min=learning_rate * 0.03)
 
     use_amp = device.type == "cuda"
     amp_dtype = torch.bfloat16 if (use_amp and torch.cuda.is_bf16_supported()) else torch.float16
@@ -407,6 +552,8 @@ def run_training(
     state["status"] = "TRAINING"
     start_time = time.time()
     best_state_dict = None
+    best_macro_f1 = -1.0
+    best_val_loss = float("inf")
 
     for epoch in range(1, epochs + 1):
         if stop_event and stop_event.is_set():
@@ -447,10 +594,13 @@ def run_training(
 
             if scaler.is_enabled():
                 scaler.scale(loss).backward()
+                scaler.unscale_(optimizer)
+                torch.nn.utils.clip_grad_norm_(model.parameters(), 2.0)
                 scaler.step(optimizer)
                 scaler.update()
             else:
                 loss.backward()
+                torch.nn.utils.clip_grad_norm_(model.parameters(), 2.0)
                 optimizer.step()
 
             bs = images.size(0)
@@ -526,27 +676,7 @@ def run_training(
         val_loss = val_loss_sum / max(1, val_total)
         val_acc = val_correct / max(1, val_total)
 
-        # Generate Grad-CAM overlays on key epochs (epoch 1, every 3 epochs, best, or final)
-        is_best = val_acc >= state["best_val_acc"]
-        if epoch == 1 or epoch % 3 == 0 or is_best or epoch == epochs:
-            cam_list = []
-            for tensor_1, path_1, t_idx, p_idx, conf in gradcam_candidates:
-                try:
-                    raw_bgr = cv2.imread(path_1)
-                    if raw_bgr is not None:
-                        overlay = generate_gradcam_overlay(model, tensor_1.to(device), cv2.resize(raw_bgr, (224, 224)), target_class=p_idx)
-                        cam_list.append({
-                            "image": _bgr_to_b64(overlay, size=180),
-                            "true_label": active_classes[t_idx],
-                            "pred_label": active_classes[p_idx],
-                            "confidence": round(conf, 4),
-                        })
-                except Exception:
-                    pass
-            if cam_list:
-                state["gradcam_samples"] = cam_list
-
-        # Per-class precision / recall / F1
+        # Per-class precision / recall / F1 (used for honest Macro-F1 best checkpoint selection!)
         per_class = []
         for idx_c, cname in enumerate(active_classes):
             tp = int(cm[idx_c, idx_c])
@@ -562,6 +692,30 @@ def run_training(
                 "recall": round(rec, 4),
                 "f1": round(f1, 4),
             })
+
+        macro_f1 = float(np.mean([p["f1"] for p in per_class])) if per_class else val_acc
+        is_best = (macro_f1 > best_macro_f1 + 1e-4) or (
+            abs(macro_f1 - best_macro_f1) <= 1e-4 and val_loss < best_val_loss
+        )
+
+        # Generate Grad-CAM overlays on key epochs (epoch 1, every 3 epochs, best, or final)
+        if epoch == 1 or epoch % 3 == 0 or is_best or epoch == epochs:
+            cam_list = []
+            for tensor_1, path_1, t_idx, p_idx, conf in gradcam_candidates:
+                try:
+                    raw_bgr = cv2.imread(path_1)
+                    if raw_bgr is not None:
+                        overlay = generate_gradcam_overlay(model, tensor_1.float().to(device), cv2.resize(raw_bgr, (224, 224)), target_class=p_idx)
+                        cam_list.append({
+                            "image": _bgr_to_b64(overlay, size=180),
+                            "true_label": active_classes[t_idx],
+                            "pred_label": active_classes[p_idx],
+                            "confidence": round(conf, 4),
+                        })
+                except Exception:
+                    pass
+            if cam_list:
+                state["gradcam_samples"] = cam_list
 
         epoch_dur = max(0.01, time.time() - epoch_start)
         elapsed = time.time() - start_time
@@ -579,17 +733,20 @@ def run_training(
             "train_acc": round(train_acc, 4),
             "val_loss": round(val_loss, 4),
             "val_acc": round(val_acc, 4),
-            "lr": round(optimizer.param_groups[0]["lr"], 6),
+            "val_f1": round(macro_f1, 4),
+            "lr": round(optimizer.param_groups[-1]["lr"], 6),
         })
 
         if is_best:
+            best_macro_f1 = macro_f1
+            best_val_loss = val_loss
             state["best_val_acc"] = round(val_acc, 4)
             state["best_epoch"] = epoch
             best_state_dict = {k: v.detach().cpu().clone() for k, v in model.state_dict().items()}
 
         emit(
             f"Epoch {epoch:02d}/{epochs} | Train Loss {train_loss:.4f} Acc {train_acc:.1%} | "
-            f"Val Loss {val_loss:.4f} Acc {val_acc:.1%}{' * BEST' if is_best else ''}"
+            f"Val Loss {val_loss:.4f} Acc {val_acc:.1%} F1 {macro_f1:.1%}{' * BEST' if is_best else ''}"
         )
 
     # Restore best weights, compute Part Identity Fingerprint, and export .pth + .onnx
@@ -614,6 +771,7 @@ def run_training(
                 "val_accuracy": state["best_val_acc"],
                 "epoch": state["best_epoch"],
                 "enhance_threads": True,
+                "preprocess_mode": preprocess_mode,
                 "part_centroid": centroid.tolist() if centroid is not None else None,
                 "part_similarity_threshold": sim_thresh,
             },
@@ -661,6 +819,7 @@ def run_training(
             "image_size": image_size,
             "best_epoch": state["best_epoch"],
             "best_val_accuracy": state["best_val_acc"],
+            "preprocess_mode": preprocess_mode,
             "training_time_seconds": state["elapsed_sec"],
             "device": str(device),
             "gpu_name": gpu_name,
