@@ -101,6 +101,7 @@ services:
     depends_on:
       - pqc-core
     ports:
+      - "${UI_HTTP_PORT:-80}:9090"
       - "9090:9090"
     restart: unless-stopped
 
