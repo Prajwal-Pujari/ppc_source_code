@@ -11,8 +11,6 @@ import {
   LogOut,
   Nfc,
   ScanBarcode,
-  AlertTriangle,
-  Radio,
   CheckCircle2,
   RotateCcw,
 } from 'lucide-react';
@@ -39,18 +37,40 @@ const PASS_CONF = 0.72;
 const FAIL_CONF = 0.70;
 const PASS_HOLD_MS = 1600;
 const FAIL_HOLD_MS = 2200;
-const STEP_SWITCH_BEAT_MS = 450; // Crisp visual pause between CAM-1 -> CAM-2 -> CAM-3 -> CAM-4
+const STEP_SWITCH_BEAT_MS = 400;
+
+// Modern Industrial Precision Palette (Matte Obsidian + Signal Crimson + Mint Emerald)
+const PALETTE = {
+  bg: '#0A0A0A',
+  surface: '#121211',
+  hairline: 'rgba(255, 255, 255, 0.09)',
+  textPrimary: '#F4F2EE',
+  textMuted: '#8F8A82',
+  // Modern Red (Inspecting Active Frame & Defects)
+  red: '#E11D48',
+  redSoft: 'rgba(225, 29, 72, 0.16)',
+  redText: '#FDA4AF',
+  redSurface: '#1D090E',
+  // Modern Green (Pass & 2D Scan Confirmed)
+  green: '#10B981',
+  greenSoft: 'rgba(16, 185, 129, 0.16)',
+  greenText: '#6EE7B7',
+  greenSurface: '#071E17',
+  // Warm Champagne Accent (Part Seating)
+  sand: '#D4A373',
+  sandSoft: 'rgba(212, 163, 115, 0.16)',
+};
 
 const CLASS_TEXT: Record<string, string> = {
-  thread_present: 'THREAD OK',
-  thread_missing: 'THREAD MISSING',
-  hole_present: 'HOLE OK',
-  hole_missing: 'HOLE MISSING',
-  wrong_part: 'WRONG PART',
-  background: 'NO FEATURE',
-  standby: 'STANDBY',
-  threaded: 'THREAD OK',
-  plain: 'HOLE OK',
+  thread_present: 'Thread OK',
+  thread_missing: 'Thread Missing',
+  hole_present: 'Hole OK',
+  hole_missing: 'Hole Missing',
+  wrong_part: 'Wrong Part',
+  background: 'No Feature',
+  standby: 'Standby',
+  threaded: 'Thread OK',
+  plain: 'Hole OK',
 };
 
 type CheckpointResultEntry = {
@@ -65,12 +85,12 @@ type VerdictScreen =
   | { type: 'CLEARED'; serial: string; detail: string }
   | { type: 'DENIED'; serial: string; detail: string };
 
-function playShopFloorTone(type: 'scan' | 'pass' | 'fail' | 'complete' | 'alarm') {
+function playTone(type: 'scan' | 'pass' | 'fail' | 'complete' | 'alarm') {
   try {
     const AudioCtx = window.AudioContext || (window as any).webkitAudioContext;
     if (!AudioCtx) return;
     const ctx = new AudioCtx();
-    const beep = (freq: number, start: number, dur: number, vol = 0.09, wave: OscillatorType = 'sine') => {
+    const beep = (freq: number, start: number, dur: number, vol = 0.08, wave: OscillatorType = 'sine') => {
       const osc = ctx.createOscillator();
       const gain = ctx.createGain();
       osc.type = wave;
@@ -83,19 +103,18 @@ function playShopFloorTone(type: 'scan' | 'pass' | 'fail' | 'complete' | 'alarm'
       osc.stop(ctx.currentTime + start + dur);
     };
     if (type === 'scan') {
-      beep(880, 0, 0.09, 0.09);
-      beep(1174, 0.1, 0.13, 0.09);
+      beep(880, 0, 0.08, 0.08);
+      beep(1174, 0.09, 0.12, 0.08);
     } else if (type === 'pass') {
-      beep(920, 0, 0.12, 0.08);
+      beep(920, 0, 0.1, 0.07);
     } else if (type === 'fail') {
-      beep(320, 0, 0.18, 0.11, 'sawtooth');
+      beep(310, 0, 0.16, 0.1, 'sawtooth');
     } else if (type === 'complete') {
-      beep(784, 0, 0.11, 0.09);
-      beep(988, 0.12, 0.11, 0.09);
-      beep(1318, 0.24, 0.22, 0.1);
+      beep(784, 0, 0.1, 0.08);
+      beep(1046, 0.11, 0.18, 0.09);
     } else if (type === 'alarm') {
-      beep(280, 0, 0.22, 0.14, 'sawtooth');
-      beep(210, 0.26, 0.34, 0.14, 'sawtooth');
+      beep(270, 0, 0.2, 0.12, 'sawtooth');
+      beep(205, 0.24, 0.3, 0.12, 'sawtooth');
     }
   } catch {
     // WebAudio optional
@@ -108,13 +127,11 @@ export default function ShopFloorVisionMonitorPage() {
   const clearAuth = useAuthStore((s) => s.clearAuth);
   const [engineUrl] = useState(getCameraEngineUrl());
 
-  // Shift Tap-Out Modal
+  // Shift Tap-Out & Manual 2D Modals
   const [showTapOutModal, setShowTapOutModal] = useState(false);
   const [tapOutBadge, setTapOutBadge] = useState('');
   const [tapOutBusy, setTapOutBusy] = useState(false);
   const [tapOutErr, setTapOutErr] = useState<string | null>(null);
-
-  // Manual 2D Scan Modal (backup if testing without USB scanner)
   const [showManualScan, setShowManualScan] = useState(false);
   const [manualScanVal, setManualScanVal] = useState('');
 
@@ -124,15 +141,14 @@ export default function ShopFloorVisionMonitorPage() {
   const [summary, setSummary] = useState<VisionSummaryResponse | null>(null);
   const [activeLock, setActiveLock] = useState<VisionNcEscalation | null>(null);
 
-  // Sequential 4-Camera Inspection Cycle State (CAM-1 -> CAM-2 -> CAM-3 -> CAM-4)
+  // Sequential 4-Camera Inspection Cycle (CAM-1 -> CAM-2 -> CAM-3 -> CAM-4)
   const [activeSerial, setActiveSerial] = useState<string | null>(null);
-  const [scanDoneFlash, setScanDoneFlash] = useState<string | null>(null);
+  const [scanDoneToast, setScanDoneToast] = useState<string | null>(null);
   const [fixtureSeated, setFixtureSeated] = useState(false);
   const [restSecsLeft, setRestSecsLeft] = useState(0);
   const [activeStepIndex, setActiveStepIndex] = useState(0);
-  const [stepProgress, setStepProgress] = useState(0); // 0..1 on currently active camera
+  const [stepProgress, setStepProgress] = useState(0);
   const [stepProgressTone, setStepProgressTone] = useState<'idle' | 'pass' | 'fail'>('idle');
-  const [stepHint, setStepHint] = useState<string>('READY · SCAN 2D DATA MATRIX');
   const [checkpointResults, setCheckpointResults] = useState<Record<string, CheckpointResultEntry>>({});
   const [lastSubmittedCheckpoints, setLastSubmittedCheckpoints] = useState<
     Array<{ slot: string; name: string; status: 'PASS' | 'FAIL'; aiClass: string; conf: number }>
@@ -140,7 +156,7 @@ export default function ShopFloorVisionMonitorPage() {
   const [verdictScreen, setVerdictScreen] = useState<VerdictScreen>(null);
   const [isFullscreen, setIsFullscreen] = useState(false);
 
-  // Supervisor quick unlock on RED lock screen
+  // Supervisor clearance inputs on NC lock screen
   const [clearNfc, setClearNfc] = useState('');
   const [clearPin, setClearPin] = useState('');
   const [clearDisposition, setClearDisposition] = useState('REWORK');
@@ -154,7 +170,7 @@ export default function ShopFloorVisionMonitorPage() {
   const dwellRef = useRef<{ passStart: number | null; failStart: number | null }>({ passStart: null, failStart: null });
   const submittingRef = useRef(false);
   const lastSerialRef = useRef<{ serial: string; at: number }>({ serial: '', at: 0 });
-  const scanFlashTimerRef = useRef<number | null>(null);
+  const scanTimerRef = useRef<number | null>(null);
 
   const refreshMes = useCallback(async () => {
     try {
@@ -162,7 +178,7 @@ export default function ShopFloorVisionMonitorPage() {
       setSummary(sum);
       setActiveLock(sum.activeLock || null);
     } catch {
-      // Keep running 24/7 across transient network drops
+      // Resilient across transient network drops
     }
   }, []);
 
@@ -179,7 +195,6 @@ export default function ShopFloorVisionMonitorPage() {
     setActiveStepIndex(0);
     setStepProgress(0);
     setStepProgressTone('idle');
-    setStepHint('READY · SCAN 2D DATA MATRIX');
     setCheckpointResults({});
     dwellRef.current = { passStart: null, failStart: null };
     stableSinceRef.current = null;
@@ -187,7 +202,7 @@ export default function ShopFloorVisionMonitorPage() {
     submittingRef.current = false;
   }, []);
 
-  const flashVerdict = useCallback((v: VerdictScreen, ms = 2800) => {
+  const flashVerdict = useCallback((v: VerdictScreen, ms = 2600) => {
     setVerdictScreen(v);
     setTimeout(() => setVerdictScreen(null), ms);
   }, []);
@@ -204,27 +219,27 @@ export default function ShopFloorVisionMonitorPage() {
           lastSerialRef.current = { serial, at: Date.now() };
           resetCycle();
           if (hist.scanDecision === 'BLOCK_ALREADY_PASSED') {
-            playShopFloorTone('pass');
-            flashVerdict({ type: 'CLEARED', serial, detail: 'ALREADY CLEARED (ALL GREEN)' }, 3000);
+            playTone('pass');
+            flashVerdict({ type: 'CLEARED', serial, detail: 'ALREADY CLEARED' }, 2800);
           } else {
-            playShopFloorTone('alarm');
-            flashVerdict({ type: 'DENIED', serial, detail: hist.decisionTitle.toUpperCase() }, 3500);
+            playTone('alarm');
+            flashVerdict({ type: 'DENIED', serial, detail: hist.decisionTitle.toUpperCase() }, 3200);
           }
           return;
         }
       } catch {
-        // Proceed if lookup transient fails; backend submit enforces gate too
+        // Backend submit enforces gate too
       }
 
-      playShopFloorTone('scan');
-      if (scanFlashTimerRef.current) window.clearTimeout(scanFlashTimerRef.current);
-      setScanDoneFlash(serial);
-      scanFlashTimerRef.current = window.setTimeout(() => setScanDoneFlash(null), 1800);
+      playTone('scan');
+      if (scanTimerRef.current) window.clearTimeout(scanTimerRef.current);
+      setScanDoneToast(serial);
+      scanTimerRef.current = window.setTimeout(() => setScanDoneToast(null), 1600);
 
-      const savedRest = Number(localStorage.getItem('aqs_vision_step_rest_sec') || '3');
-      const restSec = Number.isFinite(savedRest) ? Math.max(0, Math.min(12, savedRest)) : 3;
-      const restMs = restSec * 1000;
-      graceUntilRef.current = Date.now() + restMs;
+      // Brief 2s seating grace in quad cabinet mode so inspection begins promptly
+      const savedRest = Number(localStorage.getItem('aqs_vision_step_rest_sec') || '2');
+      const restSec = Number.isFinite(savedRest) ? Math.max(0, Math.min(4, savedRest)) : 2;
+      graceUntilRef.current = Date.now() + restSec * 1000;
       stepCooldownUntilRef.current = 0;
       stableSinceRef.current = null;
       dwellRef.current = { passStart: null, failStart: null };
@@ -233,7 +248,6 @@ export default function ShopFloorVisionMonitorPage() {
       setActiveStepIndex(0);
       setStepProgress(0);
       setStepProgressTone('idle');
-      setStepHint(restSec > 0 ? `2D SCANNED — PLACE PART IN FIXTURE (${restSec}s)` : '2D SCANNED — SEAT PART IN FIXTURE');
       setCheckpointResults({});
       setLastSubmittedCheckpoints([]);
       setActiveSerial(serial);
@@ -243,7 +257,7 @@ export default function ShopFloorVisionMonitorPage() {
     [activeLock, resetCycle, flashVerdict]
   );
 
-  // Global 24/7 Zero-Click USB 2D Barcode Scanner Listener
+  // Global Zero-Click USB 2D Barcode Scanner Listener
   useEffect(() => {
     let buf = '';
     let lastTs = 0;
@@ -252,7 +266,7 @@ export default function ShopFloorVisionMonitorPage() {
       const tag = (e.target as HTMLElement)?.tagName;
       if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
       const now = Date.now();
-      if (now - lastTs > 85) buf = '';
+      if (now - lastTs > 150) buf = '';
       lastTs = now;
       if (e.key === 'Enter') {
         const scanned = buf.trim();
@@ -269,7 +283,7 @@ export default function ShopFloorVisionMonitorPage() {
     return () => window.removeEventListener('keydown', onKey);
   }, [activeLock, activeSerial, showTapOutModal, showManualScan, startSerial]);
 
-  // 24/7 Live Quad Camera Polling + Strict Sequential 1-by-1 4-Camera Inspection Engine
+  // Live Quad Polling + Strict Sequential 1-by-1 4-Camera Inspection (CAM-1 -> CAM-2 -> CAM-3 -> CAM-4)
   useEffect(() => {
     let alive = true;
     const poll = async () => {
@@ -292,7 +306,7 @@ export default function ShopFloorVisionMonitorPage() {
         const primary = cam1;
         const now = Date.now();
 
-        // Phase A: Part Seating & Stabilization Wait
+        // Phase A: Part Seating & Stabilization
         if (!fixtureSeated) {
           const secsLeft = Math.max(0, Math.ceil((graceUntilRef.current - now) / 1000));
           setRestSecsLeft(secsLeft);
@@ -303,74 +317,46 @@ export default function ShopFloorVisionMonitorPage() {
             ? connectedSlots.every((cp) => data.slots?.[cp.cameraSlot]?.is_stable !== false)
             : primary?.is_stable !== false;
 
-          if (now < graceUntilRef.current) {
+          if (now < graceUntilRef.current || !anyPresent || !allStable) {
             stableSinceRef.current = null;
-            setStepHint(`2D SCANNED — POSITION PART IN FIXTURE (${secsLeft}s)`);
-            return;
-          }
-          if (!anyPresent) {
-            stableSinceRef.current = null;
-            setStepHint('2D SCANNED — PLACE SABRE PART INTO FIXTURE');
-            return;
-          }
-          if (!allStable) {
-            stableSinceRef.current = null;
-            setStepHint('MOVEMENT DETECTED — HOLD PART STEADY');
             return;
           }
           if (!stableSinceRef.current) stableSinceRef.current = now;
-          if (now - stableSinceRef.current < 700) {
-            setStepHint('PART SEATED — LOCKING OPTICAL FOCUS...');
-            return;
-          }
+          if (now - stableSinceRef.current < 600) return;
+
           setFixtureSeated(true);
           setRestSecsLeft(0);
           setActiveStepIndex(0);
           dwellRef.current = { passStart: null, failStart: null };
-          setStepHint(`INSPECTING STEP 1/${SABRE_CHECKPOINTS.length} · ${SABRE_CHECKPOINTS[0].cameraSlot} (${SABRE_CHECKPOINTS[0].shortName.toUpperCase()})`);
           return;
         }
 
-        // Phase B: Sequential 1-by-1 Evaluation (CAM-1 -> CAM-2 -> CAM-3 -> CAM-4)
-        // NEVER aborts on first defect — evaluates ALL 4 cameras before raising consolidated NC!
+        // Phase B: Evaluate Active Camera Step (1 -> 2 -> 3 -> 4), NEVER aborting before all 4 finish
         const currentCp = SABRE_CHECKPOINTS[activeStepIndex];
         if (!currentCp) return;
 
-        // Inter-step transition cooldown
         if (now < stepCooldownUntilRef.current) {
-          const waitSec = Math.max(0, Math.ceil((stepCooldownUntilRef.current - now) / 1000));
           setStepProgress(0);
           setStepProgressTone('idle');
-          setStepHint(
-            multiCamMode
-              ? `ADVANCING TO ${currentCp.cameraSlot} · ${currentCp.shortName.toUpperCase()}...`
-              : `NEXT CHECKPOINT (${waitSec}s) — POSITION ${currentCp.shortName.toUpperCase()}`
-          );
           return;
         }
 
         const cam = multiCamMode ? data.slots?.[currentCp.cameraSlot] : primary;
-        if (!cam || !cam.camera?.connected) {
+        if (!cam || !cam.camera?.connected || cam.is_stable === false) {
           dwellRef.current = { passStart: null, failStart: null };
           setStepProgress(0);
           setStepProgressTone('idle');
-          setStepHint(`${currentCp.cameraSlot} DISCONNECTED — WAITING FOR CAMERA`);
           return;
         }
 
-        if (cam.is_stable === false) {
-          dwellRef.current = { passStart: null, failStart: null };
-          setStepProgress(0);
-          setStepProgressTone('idle');
-          setStepHint(`${currentCp.cameraSlot} MOTION DETECTED — HOLD STEADY`);
-          return;
-        }
-
-        if (cam.is_wrong_part || cam.class_name === 'wrong_part' || (cam.part_identity?.enabled && !cam.part_identity?.is_verified)) {
+        if (
+          cam.is_wrong_part ||
+          cam.class_name === 'wrong_part' ||
+          (cam.part_identity?.enabled && !cam.part_identity?.is_verified)
+        ) {
           dwellRef.current = { passStart: null, failStart: null };
           setStepProgress(0);
           setStepProgressTone('fail');
-          setStepHint(`WRONG PART ON ${currentCp.cameraSlot} — PRESENT SABRE HOUSING`);
           return;
         }
 
@@ -391,9 +377,6 @@ export default function ShopFloorVisionMonitorPage() {
           const prog = Math.min(1, (now - dwellRef.current.passStart) / PASS_HOLD_MS);
           setStepProgress(prog);
           setStepProgressTone('pass');
-          setStepHint(
-            `INSPECTING ${currentCp.cameraSlot} (${activeStepIndex + 1}/${SABRE_CHECKPOINTS.length}) · VERIFYING OK ${Math.round(prog * 100)}%`
-          );
           if (prog >= 1) finalizedStatus = 'PASS';
         } else if (isFail) {
           dwellRef.current.passStart = null;
@@ -401,22 +384,15 @@ export default function ShopFloorVisionMonitorPage() {
           const prog = Math.min(1, (now - dwellRef.current.failStart) / FAIL_HOLD_MS);
           setStepProgress(prog);
           setStepProgressTone('fail');
-          setStepHint(
-            `INSPECTING ${currentCp.cameraSlot} (${activeStepIndex + 1}/${SABRE_CHECKPOINTS.length}) · DEFECT DETECTED ${Math.round(prog * 100)}%`
-          );
           if (prog >= 1) finalizedStatus = 'FAIL';
         } else {
           dwellRef.current = { passStart: null, failStart: null };
           setStepProgress(0);
           setStepProgressTone('idle');
-          setStepHint(
-            `INSPECTING ${currentCp.cameraSlot} (${activeStepIndex + 1}/${SABRE_CHECKPOINTS.length}) · ANALYZING ${currentCp.shortName.toUpperCase()}...`
-          );
         }
 
         if (!finalizedStatus) return;
 
-        // Lock this camera's verdict (PASS or FAIL)
         const nextResults: Record<string, CheckpointResultEntry> = {
           ...checkpointResults,
           [currentCp.id]: {
@@ -430,25 +406,20 @@ export default function ShopFloorVisionMonitorPage() {
         setStepProgress(0);
         setStepProgressTone('idle');
 
-        // Still more cameras left? Advance to next camera even if this one FAILED!
         if (activeStepIndex < SABRE_CHECKPOINTS.length - 1) {
-          playShopFloorTone(finalizedStatus === 'PASS' ? 'pass' : 'fail');
-          const nextIdx = activeStepIndex + 1;
-          setActiveStepIndex(nextIdx);
+          playTone(finalizedStatus === 'PASS' ? 'pass' : 'fail');
+          setActiveStepIndex(activeStepIndex + 1);
           if (multiCamMode) {
             stepCooldownUntilRef.current = now + STEP_SWITCH_BEAT_MS;
           } else {
             const savedRest = Number(localStorage.getItem('aqs_vision_step_rest_sec') || '4');
-            const restMs = (Number.isFinite(savedRest) ? Math.max(1, savedRest) : 4) * 1000;
-            stepCooldownUntilRef.current = now + restMs;
+            stepCooldownUntilRef.current = now + (Number.isFinite(savedRest) ? Math.max(1, savedRest) : 4) * 1000;
           }
           return;
         }
 
-        // Phase C: ALL 4 CAMERAS COMPLETE -> Build Consolidated Result & Raise NC (with ALL defects) if any failed!
+        // Phase C: All 4 Cameras Audited -> Submit Consolidated Result & Raise Multi-Defect NC if needed
         submittingRef.current = true;
-        setStepHint('ALL 4 CAMERAS COMPLETE · SAVING AUDIT TO MES...');
-
         const failedList = SABRE_CHECKPOINTS.filter((cp) => nextResults[cp.id]?.status === 'FAIL');
         const overallPass = failedList.length === 0;
 
@@ -525,11 +496,11 @@ export default function ShopFloorVisionMonitorPage() {
           });
           lastSerialRef.current = { serial: activeSerial, at: Date.now() };
           if (!overallPass) {
-            playShopFloorTone('alarm');
+            playTone('alarm');
             setActiveLock(res.escalation || null);
           } else {
-            playShopFloorTone('complete');
-            flashVerdict({ type: 'PASS', serial: activeSerial, detail: '4 / 4 CAMERAS VERIFIED · ALL OK' }, 2800);
+            playTone('complete');
+            flashVerdict({ type: 'PASS', serial: activeSerial, detail: '4 / 4 CAMERAS VERIFIED' }, 2600);
           }
           resetCycle();
           await refreshMes();
@@ -622,19 +593,17 @@ export default function ShopFloorVisionMonitorPage() {
     }
   };
 
-  // Machine Status Derivation for Unmistakable Shop-Floor Industrial Visuals
-  const isActivelyInspecting = Boolean(activeSerial && fixtureSeated && !activeLock && !verdictScreen);
+  const isInspecting = Boolean(activeSerial && fixtureSeated && !activeLock && !verdictScreen);
   const isWaitingForPart = Boolean(activeSerial && !fixtureSeated && !activeLock && !verdictScreen);
-  const completedCount = Object.keys(checkpointResults).length;
-  const failedSoFar = Object.values(checkpointResults).filter((r) => r.status === 'FAIL').length;
 
-  const outerFrameColor = activeLock
-    ? '#DC2626'
-    : isActivelyInspecting
-    ? '#DC2626' // BOLD SHOP-FLOOR RED BORDER WHILE INSPECTING!
+  // Clean outer frame border: Modern Crimson when inspecting, Warm Sand when seating, Matte hairline when idle
+  const outerBorderColor = activeLock
+    ? PALETTE.red
+    : isInspecting
+    ? PALETTE.red
     : isWaitingForPart
-    ? '#F59E0B'
-    : '#262421';
+    ? PALETTE.sand
+    : '#1E1D1B';
 
   const lockDefectList = (activeLock?.missingOperationName || '')
     .split(' + ')
@@ -646,104 +615,190 @@ export default function ShopFloorVisionMonitorPage() {
       style={{
         position: 'fixed',
         inset: 0,
-        background: '#0D0C0B',
-        color: '#F5F2ED',
+        background: PALETTE.bg,
+        color: PALETTE.textPrimary,
         display: 'flex',
         flexDirection: 'column',
         zIndex: 50,
-        fontFamily: 'Inter, -apple-system, sans-serif',
-        border: `6px solid ${outerFrameColor}`,
-        boxShadow: isActivelyInspecting
-          ? 'inset 0 0 38px rgba(220, 38, 38, 0.42)'
-          : isWaitingForPart
-          ? 'inset 0 0 24px rgba(245, 158, 11, 0.25)'
-          : 'none',
+        fontFamily: 'Inter, -apple-system, BlinkMacSystemFont, sans-serif',
+        border: `${isInspecting || activeLock ? 5 : 2}px solid ${outerBorderColor}`,
         boxSizing: 'border-box',
-        transition: 'border-color 0.2s ease, box-shadow 0.25s ease',
+        transition: 'border-color 0.2s ease, border-width 0.15s ease',
       }}
     >
-      {/* Inline Keyframes for Shop-Floor Active Red Pulse */}
       <style>{`
-        @keyframes aqsRedPulse {
-          0%, 100% { box-shadow: 0 0 0 0 rgba(239, 68, 68, 0.72), inset 0 0 24px rgba(220, 38, 38, 0.28); }
-          50% { box-shadow: 0 0 24px 3px rgba(239, 68, 68, 0.42), inset 0 0 34px rgba(220, 38, 38, 0.48); }
-        }
-        @keyframes aqsDotBlink {
-          0%, 100% { opacity: 1; transform: scale(1); }
-          50% { opacity: 0.35; transform: scale(0.82); }
+        @keyframes aqsLivePulse {
+          0%, 100% { opacity: 1; }
+          50% { opacity: 0.35; }
         }
       `}</style>
 
-      {/* Top Industrial HMI Header Bar */}
+      {/* SINGLE ULTRA-SLIM 44px PRECISION INSTRUMENT BAR — Leaves 95%+ of screen purely for the 4 cameras */}
       <div
         className="quad-header"
         style={{
-          minHeight: 48,
-          padding: '6px 14px',
-          background: '#161513',
-          borderBottom: '1px solid rgba(255,255,255,0.09)',
+          height: 44,
+          minHeight: 44,
+          padding: '0 14px',
+          background: PALETTE.surface,
+          borderBottom: `1px solid ${PALETTE.hairline}`,
           display: 'flex',
           alignItems: 'center',
           justifyContent: 'space-between',
-          flexWrap: 'wrap',
-          gap: 10,
+          gap: 12,
+          flexShrink: 0,
         }}
       >
-        <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
+        {/* Left: Back + Minimal Brand */}
+        <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
           <Link
             to="/pqc/auto-vision-inspection"
-            style={{ color: '#A39C92', display: 'inline-flex', alignItems: 'center', gap: 6, textDecoration: 'none', fontSize: 12 }}
-          >
-            <ArrowLeft size={14} /> AQS-Vision
-          </Link>
-          <span style={{ opacity: 0.2 }}>|</span>
-          <span style={{ fontSize: 13, fontWeight: 700, letterSpacing: '0.07em', color: '#FAF8F5' }}>
-            AQS-VISION · 4-CAM OPTICAL CELL
-          </span>
-          <span
-            className="font-mono"
             style={{
-              fontSize: 10,
-              padding: '2px 8px',
-              borderRadius: 4,
-              background: engineOnline ? 'rgba(34, 197, 94, 0.16)' : 'rgba(239, 68, 68, 0.2)',
-              color: engineOnline ? '#86EFAC' : '#FCA5A5',
-              border: `1px solid ${engineOnline ? 'rgba(34, 197, 94, 0.35)' : 'rgba(239, 68, 68, 0.4)'}`,
+              color: PALETTE.textMuted,
+              display: 'inline-flex',
+              alignItems: 'center',
+              gap: 5,
+              textDecoration: 'none',
+              fontSize: 12,
+              fontWeight: 500,
             }}
           >
-            {engineOnline ? '4-CAM ENGINE ONLINE' : 'ENGINE OFFLINE'}
+            <ArrowLeft size={14} />
+          </Link>
+          <span style={{ fontSize: 12, fontWeight: 600, letterSpacing: '0.08em', color: PALETTE.textPrimary }}>
+            AQS-VISION
           </span>
+          <span
+            style={{
+              width: 6,
+              height: 6,
+              borderRadius: '50%',
+              background: engineOnline ? PALETTE.green : PALETTE.red,
+            }}
+            title={engineOnline ? 'Optical Engine Online' : 'Optical Engine Offline'}
+          />
         </div>
 
-        <div className="font-mono" style={{ display: 'flex', alignItems: 'center', gap: 12, fontSize: 11, flexWrap: 'wrap' }}>
-          <span style={{ color: '#C49590' }}>
-            {summary?.activeSession?.operatorName || currentUser?.fullName || 'NO BADGE'}
-            {summary?.activeSession?.shiftName ? ` · ${summary.activeSession.shiftName}` : ''}
+        {/* Center: Clean Swiss-Minimalist Cycle Readout (2D Scan Status + Inspecting State + 4-Dot Sequence) */}
+        <div className="font-mono" style={{ display: 'flex', alignItems: 'center', gap: 10, fontSize: 11.5 }}>
+          {/* 2D Matrix Status Chip */}
+          <div
+            style={{
+              display: 'inline-flex',
+              alignItems: 'center',
+              gap: 6,
+              padding: '4px 10px',
+              borderRadius: 6,
+              background: activeSerial ? PALETTE.greenSoft : 'rgba(255,255,255,0.04)',
+              border: `1px solid ${activeSerial ? PALETTE.green : PALETTE.hairline}`,
+              color: activeSerial ? PALETTE.greenText : PALETTE.textMuted,
+              fontWeight: 600,
+            }}
+          >
+            {activeSerial ? <CheckCircle2 size={13} color={PALETTE.green} /> : <ScanBarcode size={13} />}
+            <span>{activeSerial ? `2D SCANNED · ${activeSerial}` : 'SCAN 2D MATRIX'}</span>
+          </div>
+
+          {/* Machine State Indicator (Clearly shows Inspecting vs Idle) */}
+          <div
+            style={{
+              display: 'inline-flex',
+              alignItems: 'center',
+              gap: 7,
+              padding: '4px 10px',
+              borderRadius: 6,
+              background: isInspecting
+                ? PALETTE.redSoft
+                : isWaitingForPart
+                ? PALETTE.sandSoft
+                : 'rgba(255,255,255,0.03)',
+              border: `1px solid ${
+                isInspecting ? PALETTE.red : isWaitingForPart ? PALETTE.sand : PALETTE.hairline
+              }`,
+              color: isInspecting ? PALETTE.redText : isWaitingForPart ? PALETTE.sand : PALETTE.textMuted,
+              fontWeight: 700,
+              letterSpacing: '0.04em',
+            }}
+          >
+            <span
+              style={{
+                width: 7,
+                height: 7,
+                borderRadius: '50%',
+                background: isInspecting ? PALETTE.red : isWaitingForPart ? PALETTE.sand : '#52524E',
+                animation: isInspecting ? 'aqsLivePulse 0.9s infinite' : 'none',
+              }}
+            />
+            <span>
+              {isInspecting
+                ? `INSPECTING · ${SABRE_CHECKPOINTS[activeStepIndex]?.cameraSlot} (${activeStepIndex + 1}/4)`
+                : isWaitingForPart
+                ? restSecsLeft > 0
+                  ? `PLACE PART · ${restSecsLeft}s`
+                  : 'SEAT PART IN FIXTURE'
+                : 'IDLE'}
+            </span>
+          </div>
+
+          {/* Compact 4-Step Dot Tracker */}
+          {activeSerial && (
+            <div style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
+              {SABRE_CHECKPOINTS.map((cp, idx) => {
+                const r = checkpointResults[cp.id];
+                const isCur = isInspecting && idx === activeStepIndex;
+                const dotBg =
+                  r?.status === 'PASS'
+                    ? PALETTE.green
+                    : r?.status === 'FAIL'
+                    ? PALETTE.red
+                    : isCur
+                    ? PALETTE.red
+                    : 'rgba(255,255,255,0.18)';
+                return (
+                  <span
+                    key={cp.id}
+                    title={`${cp.cameraSlot}: ${r?.status || (isCur ? 'Inspecting' : 'Queued')}`}
+                    style={{
+                      width: isCur ? 18 : 8,
+                      height: 8,
+                      borderRadius: 999,
+                      background: dotBg,
+                      transition: 'all 0.2s ease',
+                    }}
+                  />
+                );
+              })}
+            </div>
+          )}
+        </div>
+
+        {/* Right: Minimal Counters & Clean Controls */}
+        <div className="font-mono" style={{ display: 'flex', alignItems: 'center', gap: 10, fontSize: 11 }}>
+          <span style={{ color: PALETTE.greenText, fontWeight: 600 }}>OK {summary?.passedCount ?? 0}</span>
+          <span style={{ color: PALETTE.redText, fontWeight: 600 }}>NC {summary?.failedCount ?? 0}</span>
+          <span style={{ color: PALETTE.textMuted }}>
+            {summary?.activeSession?.operatorName || currentUser?.fullName || 'Operator'}
           </span>
-          <span style={{ color: '#4ADE80', fontWeight: 700 }}>PASS {summary?.passedCount ?? 0}</span>
-          <span style={{ color: '#F87171', fontWeight: 700 }}>NC {summary?.failedCount ?? 0}</span>
-          <span style={{ color: '#D6CFC5' }}>{summary ? `${summary.firstPassYieldPct.toFixed(1)}%` : '--'}</span>
 
           {!activeSerial && !activeLock && (
             <button
               type="button"
               onClick={() => setShowManualScan(true)}
               style={{
-                background: 'rgba(255,255,255,0.07)',
-                border: '1px solid rgba(255,255,255,0.16)',
-                color: '#F5F2ED',
-                borderRadius: 6,
-                padding: '4px 9px',
-                fontSize: 11,
-                fontWeight: 600,
+                background: 'rgba(255,255,255,0.06)',
+                border: `1px solid ${PALETTE.hairline}`,
+                color: PALETTE.textPrimary,
+                borderRadius: 5,
+                padding: '3px 8px',
+                fontSize: 10.5,
                 cursor: 'pointer',
                 display: 'inline-flex',
                 alignItems: 'center',
-                gap: 5,
+                gap: 4,
               }}
-              title="Enter 2D Data Matrix manually if testing without scanner"
+              title="Manual 2D Matrix Entry"
             >
-              <ScanBarcode size={12} /> Manual 2D
+              <ScanBarcode size={12} /> 2D
             </button>
           )}
 
@@ -752,21 +807,20 @@ export default function ShopFloorVisionMonitorPage() {
               type="button"
               onClick={resetCycle}
               style={{
-                background: 'rgba(245, 158, 11, 0.16)',
-                border: '1px solid rgba(245, 158, 11, 0.45)',
-                color: '#FDE68A',
-                borderRadius: 6,
-                padding: '4px 9px',
-                fontSize: 11,
-                fontWeight: 600,
+                background: 'rgba(255,255,255,0.06)',
+                border: `1px solid ${PALETTE.hairline}`,
+                color: PALETTE.textMuted,
+                borderRadius: 5,
+                padding: '3px 8px',
+                fontSize: 10.5,
                 cursor: 'pointer',
                 display: 'inline-flex',
                 alignItems: 'center',
-                gap: 5,
+                gap: 4,
               }}
-              title="Cancel current part cycle and return to 2D Scan Ready"
+              title="Reset current part"
             >
-              <RotateCcw size={12} /> Cancel Part
+              <RotateCcw size={11} /> Reset
             </button>
           )}
 
@@ -778,220 +832,42 @@ export default function ShopFloorVisionMonitorPage() {
               setShowTapOutModal(true);
             }}
             style={{
-              background: 'rgba(239, 100, 97, 0.14)',
-              border: '1px solid rgba(239, 100, 97, 0.35)',
-              color: '#FCA5A5',
-              borderRadius: 6,
-              padding: '4px 10px',
-              fontSize: 11,
-              fontWeight: 600,
+              background: 'transparent',
+              border: `1px solid ${PALETTE.hairline}`,
+              color: PALETTE.textMuted,
+              borderRadius: 5,
+              padding: '3px 8px',
+              fontSize: 10.5,
               cursor: 'pointer',
               display: 'inline-flex',
               alignItems: 'center',
-              gap: 5,
+              gap: 4,
             }}
-            title="Tap RFID/NFC Card to End Shift or Switch Operator"
+            title="End Shift / RFID Tap-Out"
           >
-            <LogOut size={12} /> End Shift
+            <LogOut size={11} /> Shift
           </button>
 
           <button
             onClick={toggleFullscreen}
             style={{
-              background: 'rgba(255,255,255,0.06)',
-              border: '1px solid rgba(255,255,255,0.1)',
-              color: '#F5F2ED',
-              borderRadius: 6,
-              padding: '5px 8px',
+              background: 'transparent',
+              border: `1px solid ${PALETTE.hairline}`,
+              color: PALETTE.textMuted,
+              borderRadius: 5,
+              padding: '4px 6px',
               cursor: 'pointer',
               display: 'inline-flex',
               alignItems: 'center',
             }}
             title="Toggle Fullscreen"
           >
-            {isFullscreen ? <Minimize2 size={14} /> : <Maximize2 size={14} />}
+            {isFullscreen ? <Minimize2 size={13} /> : <Maximize2 size={13} />}
           </button>
         </div>
       </div>
 
-      {/* SHOP-FLOOR LIVE MACHINE STATE & 2D SCAN STATUS STRIP (Readable from 15 ft away!) */}
-      <div
-        style={{
-          padding: '8px 14px',
-          background: isActivelyInspecting
-            ? 'linear-gradient(90deg, rgba(153, 27, 27, 0.92), rgba(185, 28, 28, 0.88), rgba(127, 29, 29, 0.92))'
-            : isWaitingForPart
-            ? 'linear-gradient(90deg, rgba(120, 53, 15, 0.85), rgba(146, 64, 14, 0.82))'
-            : '#1B1917',
-          borderBottom: isActivelyInspecting
-            ? '2px solid #EF4444'
-            : isWaitingForPart
-            ? '2px solid #F59E0B'
-            : '1px solid rgba(255,255,255,0.08)',
-          display: 'flex',
-          alignItems: 'center',
-          justifyContent: 'space-between',
-          flexWrap: 'wrap',
-          gap: 12,
-        }}
-      >
-        {/* Left: 2D Data Matrix Scan Status */}
-        <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
-          <div
-            className="font-mono"
-            style={{
-              display: 'inline-flex',
-              alignItems: 'center',
-              gap: 8,
-              padding: '6px 12px',
-              borderRadius: 7,
-              background: activeSerial ? '#14532D' : 'rgba(255,255,255,0.07)',
-              border: activeSerial ? '1.5px solid #4ADE80' : '1.5px solid rgba(255,255,255,0.16)',
-              color: activeSerial ? '#DCFCE7' : '#D6CFC5',
-              fontSize: 12,
-              fontWeight: 700,
-              letterSpacing: '0.04em',
-            }}
-          >
-            {activeSerial ? <CheckCircle2 size={15} color="#4ADE80" /> : <ScanBarcode size={15} color="#F59E0B" />}
-            {activeSerial ? `2D SCAN DONE · ${activeSerial}` : '2D MATRIX: WAITING FOR SCAN'}
-          </div>
-
-          {/* Center: Clear INSPECTING vs NOT INSPECTING Lamp */}
-          <div
-            className="font-mono"
-            style={{
-              display: 'inline-flex',
-              alignItems: 'center',
-              gap: 8,
-              padding: '6px 13px',
-              borderRadius: 7,
-              background: isActivelyInspecting
-                ? '#7F1D1D'
-                : isWaitingForPart
-                ? 'rgba(245, 158, 11, 0.22)'
-                : 'rgba(255,255,255,0.05)',
-              border: isActivelyInspecting
-                ? '1.5px solid #FCA5A5'
-                : isWaitingForPart
-                ? '1.5px solid #FBBF24'
-                : '1px solid rgba(255,255,255,0.12)',
-              color: '#FFFFFF',
-              fontSize: 12,
-              fontWeight: 800,
-              letterSpacing: '0.06em',
-            }}
-          >
-            <span
-              style={{
-                width: 9,
-                height: 9,
-                borderRadius: '50%',
-                background: isActivelyInspecting ? '#FF3B30' : isWaitingForPart ? '#FBBF24' : '#78716C',
-                boxShadow: isActivelyInspecting ? '0 0 10px #FF3B30' : 'none',
-                animation: isActivelyInspecting || isWaitingForPart ? 'aqsDotBlink 0.9s infinite' : 'none',
-              }}
-            />
-            {isActivelyInspecting
-              ? `INSPECTING LIVE · STEP ${activeStepIndex + 1}/4 (${SABRE_CHECKPOINTS[activeStepIndex]?.cameraSlot})`
-              : isWaitingForPart
-              ? restSecsLeft > 0
-                ? `NOT INSPECTING YET · PLACE PART (${restSecsLeft}s)`
-                : 'NOT INSPECTING YET · SEAT PART IN FIXTURE'
-              : 'IDLE · NOT INSPECTING'}
-          </div>
-        </div>
-
-        {/* Right: 4-Camera Sequential Step Tracker (1 -> 2 -> 3 -> 4) */}
-        <div className="font-mono" style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
-          {SABRE_CHECKPOINTS.map((cp, idx) => {
-            const r = checkpointResults[cp.id];
-            const isCurrent = isActivelyInspecting && idx === activeStepIndex;
-            const bg = r?.status === 'PASS'
-              ? '#166534'
-              : r?.status === 'FAIL'
-              ? '#991B1B'
-              : isCurrent
-              ? '#DC2626'
-              : 'rgba(0,0,0,0.35)';
-            const bdr = r?.status === 'PASS'
-              ? '#4ADE80'
-              : r?.status === 'FAIL'
-              ? '#FCA5A5'
-              : isCurrent
-              ? '#FFFFFF'
-              : 'rgba(255,255,255,0.16)';
-            return (
-              <div
-                key={cp.id}
-                style={{
-                  padding: '4px 9px',
-                  borderRadius: 6,
-                  background: bg,
-                  border: `1.5px solid ${bdr}`,
-                  color: '#FFFFFF',
-                  fontSize: 10.5,
-                  fontWeight: 700,
-                  display: 'inline-flex',
-                  alignItems: 'center',
-                  gap: 5,
-                  opacity: !activeSerial || (!r && !isCurrent) ? 0.65 : 1,
-                }}
-              >
-                {r?.status === 'PASS' ? (
-                  <Check size={11} color="#86EFAC" />
-                ) : r?.status === 'FAIL' ? (
-                  <X size={11} color="#FECACA" />
-                ) : isCurrent ? (
-                  <Radio size={11} color="#FFF" />
-                ) : (
-                  <span>{idx + 1}.</span>
-                )}
-                <span>{cp.cameraSlot}</span>
-              </div>
-            );
-          })}
-          {activeSerial && (
-            <span
-              style={{
-                marginLeft: 4,
-                padding: '4px 8px',
-                borderRadius: 6,
-                background: failedSoFar > 0 ? '#7F1D1D' : 'rgba(0,0,0,0.35)',
-                border: `1px solid ${failedSoFar > 0 ? '#F87171' : 'rgba(255,255,255,0.15)'}`,
-                color: failedSoFar > 0 ? '#FECACA' : '#E7E5E4',
-                fontSize: 10.5,
-                fontWeight: 700,
-              }}
-            >
-              {completedCount}/4 · {failedSoFar} NG
-            </span>
-          )}
-        </div>
-      </div>
-
-      {/* Operator Live Guidance Line */}
-      <div
-        className="font-mono"
-        style={{
-          padding: '5px 14px',
-          background: '#121110',
-          borderBottom: '1px solid rgba(255,255,255,0.07)',
-          fontSize: 11,
-          color: isActivelyInspecting ? '#FECACA' : isWaitingForPart ? '#FDE68A' : '#A8A29E',
-          display: 'flex',
-          alignItems: 'center',
-          justifyContent: 'space-between',
-          gap: 12,
-        }}
-      >
-        <span>{stepHint}</span>
-        <span style={{ opacity: 0.72 }}>
-          ALL 4 CAMERAS CHECKED ONE-BY-ONE BEFORE FINAL PASS / NC
-        </span>
-      </div>
-
-      {/* 2x2 Industrial Shop-Floor Quad Camera Grid */}
+      {/* FULL-BLEED 2x2 QUAD CAMERA MATRIX — Cameras fill 100% of each pane with ZERO wasted space */}
       <div
         className="quad-grid"
         style={{
@@ -999,10 +875,10 @@ export default function ShopFloorVisionMonitorPage() {
           display: 'grid',
           gridTemplateColumns: '1fr 1fr',
           gridTemplateRows: '1fr 1fr',
-          gap: 10,
-          padding: 10,
+          gap: 5,
+          padding: 5,
           minHeight: 0,
-          overflowY: 'auto',
+          overflow: 'hidden',
         }}
       >
         {SABRE_CHECKPOINTS.map((cp, idx) => {
@@ -1011,364 +887,302 @@ export default function ShopFloorVisionMonitorPage() {
           const connected = Boolean(engineOnline && cam?.camera?.connected);
           const isPass = res?.status === 'PASS';
           const isFail = res?.status === 'FAIL';
-          const isActiveCam = isActivelyInspecting && idx === activeStepIndex;
-          const isQueued = Boolean(activeSerial && !res && !isActiveCam);
+          const isActiveCam = isInspecting && idx === activeStepIndex;
+          const isQueued = Boolean(isInspecting && !res && !isActiveCam);
 
-          const borderColor = isActiveCam
-            ? '#EF4444' // BOLD RED ACTIVE INSPECTING TILE
+          const tileBorder = isActiveCam
+            ? PALETTE.red
             : isFail
-            ? '#DC2626'
+            ? PALETTE.red
             : isPass
-            ? '#22C55E'
-            : 'rgba(255,255,255,0.12)';
+            ? PALETTE.green
+            : 'rgba(255, 255, 255, 0.08)';
 
-          const borderWidth = isActiveCam ? 4 : isPass || isFail ? 3 : 1.5;
+          const tileBorderW = isActiveCam ? 3.5 : isPass || isFail ? 2.5 : 1;
 
           return (
             <div
               key={cp.id}
               style={{
                 position: 'relative',
-                background: '#151412',
-                borderRadius: 10,
+                background: '#0F0F0E',
+                borderRadius: 6,
                 overflow: 'hidden',
-                border: `${borderWidth}px solid ${borderColor}`,
-                boxShadow: isActiveCam
-                  ? '0 0 22px rgba(239, 68, 68, 0.45), inset 0 0 24px rgba(220, 38, 38, 0.25)'
-                  : isFail
-                  ? 'inset 0 0 26px rgba(220, 38, 38, 0.3)'
-                  : isPass
-                  ? 'inset 0 0 20px rgba(34, 197, 94, 0.22)'
-                  : 'none',
-                animation: isActiveCam ? 'aqsRedPulse 1.3s ease-in-out infinite' : 'none',
-                display: 'flex',
-                alignItems: 'center',
-                justifyContent: 'center',
-                transition: 'border-color 0.2s ease, box-shadow 0.2s ease',
+                border: `${tileBorderW}px solid ${tileBorder}`,
+                boxSizing: 'border-box',
+                minHeight: 0,
+                minWidth: 0,
+                transition: 'border-color 0.2s ease',
               }}
             >
+              {/* Full-Bleed Camera Feed (Covers 100% of pane — zero pillarbox bars!) */}
               {engineOnline ? (
                 <img
-                  src={`${engineUrl}/api/cameras/${cp.cameraSlot}/stream?quality=76`}
+                  src={`${engineUrl}/api/cameras/${cp.cameraSlot}/stream?quality=78`}
                   alt={cp.cameraSlot}
                   style={{
                     width: '100%',
                     height: '100%',
-                    objectFit: 'contain',
+                    objectFit: 'cover',
                     display: 'block',
-                    opacity: isQueued && isActivelyInspecting ? 0.58 : 1,
+                    opacity: isQueued ? 0.52 : 1,
                     transition: 'opacity 0.2s ease',
                   }}
                 />
               ) : (
-                <div className="font-mono" style={{ fontSize: 12, color: '#706A61' }}>
-                  {cp.cameraSlot} · ENGINE OFFLINE
+                <div
+                  className="font-mono"
+                  style={{
+                    width: '100%',
+                    height: '100%',
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                    fontSize: 12,
+                    color: PALETTE.textMuted,
+                  }}
+                >
+                  {cp.cameraSlot} · OFFLINE
                 </div>
               )}
 
-              {/* Industrial Laser Corner Brackets on Currently Inspecting Camera */}
-              {isActiveCam && (
-                <div style={{ position: 'absolute', inset: 10, pointerEvents: 'none' }}>
-                  <span style={{ position: 'absolute', top: 0, left: 0, width: 26, height: 26, borderTop: '4px solid #EF4444', borderLeft: '4px solid #EF4444' }} />
-                  <span style={{ position: 'absolute', top: 0, right: 0, width: 26, height: 26, borderTop: '4px solid #EF4444', borderRight: '4px solid #EF4444' }} />
-                  <span style={{ position: 'absolute', bottom: 0, left: 0, width: 26, height: 26, borderBottom: '4px solid #EF4444', borderLeft: '4px solid #EF4444' }} />
-                  <span style={{ position: 'absolute', bottom: 0, right: 0, width: 26, height: 26, borderBottom: '4px solid #EF4444', borderRight: '4px solid #EF4444' }} />
-                </div>
-              )}
-
-              {/* Top-Left Camera Slot & Checkpoint Label */}
+              {/* Subtle Top-Left Frosted Camera Label */}
               <div
                 className="font-mono"
                 style={{
                   position: 'absolute',
-                  top: 12,
-                  left: 12,
-                  padding: '5px 10px',
-                  borderRadius: 6,
-                  background: isActiveCam ? '#B91C1C' : 'rgba(15, 14, 13, 0.86)',
-                  border: `1px solid ${isActiveCam ? '#FCA5A5' : 'rgba(255,255,255,0.14)'}`,
-                  color: '#FFFFFF',
-                  fontSize: 11,
-                  fontWeight: 700,
+                  top: 10,
+                  left: 10,
+                  padding: '4px 9px',
+                  borderRadius: 5,
+                  background: 'rgba(10, 10, 10, 0.72)',
+                  backdropFilter: 'blur(8px)',
+                  border: `1px solid ${isActiveCam ? PALETTE.red : 'rgba(255,255,255,0.1)'}`,
+                  color: PALETTE.textPrimary,
+                  fontSize: 10.5,
+                  fontWeight: 600,
                   letterSpacing: '0.05em',
                 }}
               >
-                STEP {idx + 1} · {cp.cameraSlot} · {cp.shortName.toUpperCase()}
+                {cp.cameraSlot} · {cp.shortName.toUpperCase()}
               </div>
 
-              {/* Top-Right Status Stamp */}
+              {/* Subtle Top-Right Status Pill (PASS / FAIL / INSPECTING / FPS) */}
               <div
                 className="font-mono"
                 style={{
                   position: 'absolute',
-                  top: 12,
-                  right: 12,
-                  padding: '5px 11px',
-                  borderRadius: 6,
+                  top: 10,
+                  right: 10,
+                  padding: '4px 9px',
+                  borderRadius: 5,
                   background: isPass
-                    ? '#16A34A'
-                    : isFail
-                    ? '#DC2626'
-                    : isActiveCam
-                    ? '#DC2626'
-                    : 'rgba(15, 14, 13, 0.84)',
-                  border: `1px solid ${
-                    isPass ? '#86EFAC' : isFail || isActiveCam ? '#FECACA' : 'rgba(255,255,255,0.14)'
-                  }`,
-                  color: '#FFFFFF',
-                  fontSize: 11,
-                  fontWeight: 800,
+                    ? PALETTE.green
+                    : isFail || isActiveCam
+                    ? PALETTE.red
+                    : 'rgba(10, 10, 10, 0.72)',
+                  backdropFilter: isPass || isFail || isActiveCam ? 'none' : 'blur(8px)',
+                  color: isPass ? '#042218' : '#FFFFFF',
+                  fontSize: 10.5,
+                  fontWeight: 700,
+                  letterSpacing: '0.05em',
                   display: 'inline-flex',
                   alignItems: 'center',
-                  gap: 6,
-                  letterSpacing: '0.06em',
+                  gap: 5,
                 }}
               >
-                {isPass && <Check size={13} />}
-                {isFail && <X size={13} />}
+                {isPass && <Check size={12} strokeWidth={2.5} />}
+                {isFail && <X size={12} strokeWidth={2.5} />}
                 {isActiveCam && (
                   <span
                     style={{
-                      width: 8,
-                      height: 8,
+                      width: 6,
+                      height: 6,
                       borderRadius: '50%',
-                      background: '#FFF',
-                      animation: 'aqsDotBlink 0.7s infinite',
+                      background: '#FFFFFF',
+                      animation: 'aqsLivePulse 0.75s infinite',
                     }}
                   />
                 )}
                 {isPass
                   ? `PASS · ${Math.round((res.conf || 0) * 100)}%`
                   : isFail
-                  ? `FAIL · DEFECT`
+                  ? `${(CLASS_TEXT[res.aiClass] || 'DEFECT').toUpperCase()}`
                   : isActiveCam
-                  ? 'INSPECTING NOW'
+                  ? 'INSPECTING'
                   : isQueued
-                  ? `QUEUED (#${idx + 1})`
+                  ? `STEP ${idx + 1}`
                   : connected
                   ? `${cam?.camera.fps || 0} FPS`
                   : 'OFFLINE'}
               </div>
 
-              {/* Persistent Center-Top Defect Banner on Failed Tiles while other cameras finish */}
-              {isFail && (
-                <div
-                  className="font-mono"
-                  style={{
-                    position: 'absolute',
-                    top: 50,
-                    left: '50%',
-                    transform: 'translateX(-50%)',
-                    padding: '6px 14px',
-                    borderRadius: 6,
-                    background: 'rgba(185, 28, 28, 0.94)',
-                    border: '1.5px solid #FCA5A5',
-                    color: '#FFFFFF',
-                    fontSize: 11.5,
-                    fontWeight: 800,
-                    letterSpacing: '0.06em',
-                    whiteSpace: 'nowrap',
-                    display: 'inline-flex',
-                    alignItems: 'center',
-                    gap: 6,
-                  }}
-                >
-                  <AlertTriangle size={13} />
-                  {CLASS_TEXT[res.aiClass] || res.aiClass.toUpperCase()} ({Math.round((res.conf || 0) * 100)}%)
-                </div>
-              )}
-
-              {/* Bottom Telemetry & Live Dwell Progress Bar */}
+              {/* Minimal Bottom-Left Live AI Reading Chip */}
               <div
+                className="font-mono"
                 style={{
                   position: 'absolute',
                   bottom: 10,
                   left: 10,
-                  right: 10,
-                  display: 'flex',
-                  flexDirection: 'column',
-                  gap: 5,
+                  padding: '4px 9px',
+                  borderRadius: 5,
+                  background: 'rgba(10, 10, 10, 0.72)',
+                  backdropFilter: 'blur(8px)',
+                  border: '1px solid rgba(255,255,255,0.09)',
+                  fontSize: 10.5,
+                  color: isFail
+                    ? PALETTE.redText
+                    : isPass
+                    ? PALETTE.greenText
+                    : PALETTE.textPrimary,
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: 8,
                 }}
               >
-                {isActiveCam && (
-                  <div
-                    style={{
-                      height: 6,
-                      width: '100%',
-                      borderRadius: 4,
-                      background: 'rgba(0,0,0,0.72)',
-                      border: '1px solid rgba(255,255,255,0.18)',
-                      overflow: 'hidden',
-                    }}
-                  >
-                    <div
-                      style={{
-                        height: '100%',
-                        width: `${Math.max(4, Math.round(stepProgress * 100))}%`,
-                        background:
-                          stepProgressTone === 'pass'
-                            ? '#22C55E'
-                            : stepProgressTone === 'fail'
-                            ? '#EF4444'
-                            : '#F59E0B',
-                        transition: 'width 0.14s linear',
-                      }}
-                    />
-                  </div>
-                )}
+                <span>{connected ? CLASS_TEXT[cam?.class_name || 'standby'] || cam?.class_name : 'Standby'}</span>
+                <span style={{ color: PALETTE.textMuted }}>
+                  {connected ? `${Math.round((cam?.confidence || 0) * 100)}%` : '--'}
+                </span>
+              </div>
 
+              {/* Razor-Thin Precision Progress Bar Flush at Bottom Edge of Active Camera */}
+              {isActiveCam && (
                 <div
-                  className="font-mono"
                   style={{
-                    padding: '7px 12px',
-                    borderRadius: 7,
-                    background: 'rgba(15, 14, 13, 0.86)',
-                    border: `1px solid ${
-                      isActiveCam
-                        ? 'rgba(239, 68, 68, 0.55)'
-                        : isPass
-                        ? 'rgba(34, 197, 94, 0.45)'
-                        : isFail
-                        ? 'rgba(239, 68, 68, 0.55)'
-                        : 'rgba(255,255,255,0.1)'
-                    }`,
-                    display: 'flex',
-                    justifyContent: 'space-between',
-                    alignItems: 'center',
-                    fontSize: 11,
+                    position: 'absolute',
+                    left: 0,
+                    right: 0,
+                    bottom: 0,
+                    height: 4,
+                    background: 'rgba(0, 0, 0, 0.55)',
                   }}
                 >
-                  <span
+                  <div
                     style={{
-                      color: isFail
-                        ? '#FCA5A5'
-                        : isPass
-                        ? '#86EFAC'
-                        : connected && (cam?.class_name === 'thread_missing' || cam?.class_name === 'hole_missing')
-                        ? '#FCA5A5'
-                        : '#F5F2ED',
-                      fontWeight: 700,
+                      height: '100%',
+                      width: `${Math.max(3, Math.round(stepProgress * 100))}%`,
+                      background:
+                        stepProgressTone === 'pass'
+                          ? PALETTE.green
+                          : stepProgressTone === 'fail'
+                          ? PALETTE.red
+                          : PALETTE.sand,
+                      transition: 'width 0.14s linear',
                     }}
-                  >
-                    {connected ? CLASS_TEXT[cam?.class_name || 'standby'] || cam?.class_name : 'STANDBY'}
-                  </span>
-                  <span style={{ color: '#C49590', fontWeight: 700 }}>
-                    {connected ? `${Math.round((cam?.confidence || 0) * 100)}% · ${cam?.camera.fps || 0} FPS` : '--'}
-                  </span>
+                  />
                 </div>
-              </div>
+              )}
             </div>
           );
         })}
       </div>
 
-      {/* CLEAR 2D MATRIX SCAN DONE CONFIRMATION TOAST (Unmistakable Visual Feedback!) */}
-      {scanDoneFlash && !activeLock && (
+      {/* SLEEK FROSTED 2D MATRIX SCAN CONFIRMATION OVERLAY (1.6s — Unmistakable, Refined) */}
+      {scanDoneToast && !activeLock && (
         <div
           style={{
             position: 'fixed',
-            top: 96,
+            top: '50%',
             left: '50%',
-            transform: 'translateX(-50%)',
+            transform: 'translate(-50%, -50%)',
             zIndex: 75,
-            background: '#14532D',
-            border: '2.5px solid #4ADE80',
+            background: 'rgba(7, 30, 23, 0.94)',
+            backdropFilter: 'blur(14px)',
+            border: `2px solid ${PALETTE.green}`,
             borderRadius: 12,
-            padding: '14px 28px',
-            boxShadow: '0 18px 46px rgba(0,0,0,0.65)',
+            padding: '20px 32px',
+            boxShadow: '0 24px 64px rgba(0, 0, 0, 0.72)',
             display: 'flex',
             alignItems: 'center',
-            gap: 14,
+            gap: 16,
             pointerEvents: 'none',
           }}
         >
-          <CheckCircle2 size={30} color="#4ADE80" />
+          <CheckCircle2 size={32} color={PALETTE.green} strokeWidth={2} />
           <div>
-            <div style={{ fontSize: 17, fontWeight: 800, color: '#FFFFFF', letterSpacing: '0.04em' }}>
-              2D DATA MATRIX SCANNED — DONE
+            <div style={{ fontSize: 12, fontWeight: 700, color: PALETTE.greenText, letterSpacing: '0.12em' }}>
+              2D DATA MATRIX SCANNED
             </div>
-            <div className="font-mono" style={{ fontSize: 14, color: '#BBF7D0', marginTop: 2, fontWeight: 700 }}>
-              {scanDoneFlash} · STARTING 4-CAMERA CHECK
+            <div className="font-mono" style={{ fontSize: 22, fontWeight: 700, color: '#FFFFFF', marginTop: 3 }}>
+              {scanDoneToast}
             </div>
           </div>
         </div>
       )}
 
-      {/* FULL-SCREEN GREEN / RED VERDICT SCREEN */}
+      {/* MINIMALIST FULL-SCREEN PASS / BLOCKED VERDICT */}
       {verdictScreen && !activeLock && (
         <div
           style={{
             position: 'fixed',
             inset: 0,
-            background: verdictScreen.type === 'DENIED' ? '#7F1D1D' : '#14532D',
-            color: '#FAF8F5',
+            background: verdictScreen.type === 'DENIED' ? PALETTE.redSurface : PALETTE.greenSurface,
+            border: `6px solid ${verdictScreen.type === 'DENIED' ? PALETTE.red : PALETTE.green}`,
+            color: PALETTE.textPrimary,
             display: 'flex',
             flexDirection: 'column',
             alignItems: 'center',
             justifyContent: 'center',
-            gap: 14,
+            gap: 12,
             zIndex: 80,
           }}
         >
-          <div style={{ fontSize: 84, fontWeight: 800, letterSpacing: '-0.03em', lineHeight: 1 }}>
+          <div
+            style={{
+              fontSize: 76,
+              fontWeight: 700,
+              letterSpacing: '-0.03em',
+              lineHeight: 1,
+              color: verdictScreen.type === 'DENIED' ? PALETTE.redText : PALETTE.greenText,
+            }}
+          >
             {verdictScreen.type === 'PASS'
               ? 'PASS'
               : verdictScreen.type === 'CLEARED'
               ? 'ALREADY CLEARED'
               : 'DENIED'}
           </div>
-          <div className="font-mono" style={{ fontSize: 22, opacity: 0.94 }}>
+          <div className="font-mono" style={{ fontSize: 20, color: '#FFFFFF' }}>
             {verdictScreen.serial}
           </div>
-          <div className="font-mono" style={{ fontSize: 15, letterSpacing: '0.12em', opacity: 0.85 }}>
+          <div className="font-mono" style={{ fontSize: 12, letterSpacing: '0.14em', color: PALETTE.textMuted }}>
             {verdictScreen.detail}
           </div>
         </div>
       )}
 
-      {/* FULL-SCREEN RED HARD NC LINE-STOP LOCKDOWN SCREEN (Lists ALL Failed Defects!) */}
+      {/* MINIMALIST FULL-SCREEN NC LOCKDOWN (Shows ALL Failed Checkpoints Cleanly) */}
       {activeLock && (
         <div
           style={{
             position: 'fixed',
             inset: 0,
-            background: '#7F1D1D',
-            border: '8px solid #EF4444',
-            color: '#FAF8F5',
+            background: PALETTE.redSurface,
+            border: `6px solid ${PALETTE.red}`,
+            color: PALETTE.textPrimary,
             display: 'flex',
             flexDirection: 'column',
             alignItems: 'center',
             justifyContent: 'center',
-            padding: 28,
-            gap: 14,
+            padding: 32,
+            gap: 16,
             zIndex: 90,
             overflowY: 'auto',
           }}
         >
-          <Lock size={44} strokeWidth={1.8} />
-          <div style={{ fontSize: 64, fontWeight: 800, letterSpacing: '-0.03em', lineHeight: 1 }}>
-            STOP · NC RAISED
+          <Lock size={34} strokeWidth={1.6} color={PALETTE.red} />
+          <div style={{ fontSize: 54, fontWeight: 700, letterSpacing: '-0.03em', lineHeight: 1 }}>
+            LINE STOP · NC
           </div>
-          <div
-            className="font-mono"
-            style={{
-              fontSize: 13,
-              fontWeight: 700,
-              padding: '4px 12px',
-              borderRadius: 999,
-              background: 'rgba(0,0,0,0.35)',
-              border: '1px solid rgba(255,255,255,0.28)',
-              letterSpacing: '0.08em',
-            }}
-          >
-            {lockDefectList.length} DEFECT{lockDefectList.length === 1 ? '' : 'S'} FOUND ACROSS 4-CAMERA AUDIT · {activeLock.ncCode}
+          <div className="font-mono" style={{ fontSize: 12, color: PALETTE.redText, letterSpacing: '0.1em' }}>
+            {lockDefectList.length} DEFECT{lockDefectList.length === 1 ? '' : 'S'} FOUND · {activeLock.ncCode} · {activeLock.dataMatrix}
           </div>
 
-          {/* All Failed Defects Listed Clearly */}
           <div
             style={{
               width: '100%',
-              maxWidth: 740,
+              maxWidth: 680,
               display: 'grid',
               gridTemplateColumns: lockDefectList.length > 1 ? 'repeat(auto-fit, minmax(260px, 1fr))' : '1fr',
               gap: 10,
@@ -1379,71 +1193,47 @@ export default function ShopFloorVisionMonitorPage() {
               <div
                 key={`${defectName}-${i}`}
                 style={{
-                  background: 'rgba(18, 17, 15, 0.52)',
-                  border: '2px solid #FCA5A5',
-                  borderRadius: 10,
+                  background: 'rgba(10, 10, 10, 0.58)',
+                  border: `1px solid rgba(225, 29, 72, 0.45)`,
+                  borderLeft: `4px solid ${PALETTE.red}`,
+                  borderRadius: 8,
                   padding: '12px 16px',
                   display: 'flex',
                   alignItems: 'center',
                   gap: 12,
                 }}
               >
-                <span
-                  className="font-mono"
-                  style={{
-                    width: 26,
-                    height: 26,
-                    borderRadius: '50%',
-                    background: '#EF4444',
-                    color: '#FFF',
-                    fontWeight: 800,
-                    fontSize: 12,
-                    display: 'inline-flex',
-                    alignItems: 'center',
-                    justifyContent: 'center',
-                    flexShrink: 0,
-                  }}
-                >
-                  {i + 1}
+                <span className="font-mono" style={{ fontSize: 12, fontWeight: 700, color: PALETTE.redText }}>
+                  0{i + 1}
                 </span>
-                <div>
-                  <div style={{ fontSize: 15, fontWeight: 800, color: '#FFFFFF', letterSpacing: '0.02em' }}>
-                    {defectName.toUpperCase()}
-                  </div>
-                  <div className="font-mono" style={{ fontSize: 11, color: '#FECACA', marginTop: 2 }}>
-                    MISSING OPERATION · CONTAIN PART
-                  </div>
+                <div style={{ fontSize: 14, fontWeight: 600, color: '#FFFFFF' }}>
+                  {defectName}
                 </div>
               </div>
             ))}
           </div>
 
-          {/* Per-Camera Summary Strip (shows all 4 cameras PASS/FAIL from this cycle) */}
           {lastSubmittedCheckpoints.length > 0 && (
-            <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', justifyContent: 'center', maxWidth: 740 }}>
+            <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', justifyContent: 'center' }}>
               {lastSubmittedCheckpoints.map((item) => (
                 <span
                   key={item.slot}
                   className="font-mono"
                   style={{
-                    padding: '4px 10px',
-                    borderRadius: 6,
+                    padding: '4px 9px',
+                    borderRadius: 5,
                     fontSize: 11,
-                    fontWeight: 700,
-                    background: item.status === 'PASS' ? 'rgba(22, 163, 74, 0.35)' : 'rgba(239, 68, 68, 0.45)',
-                    border: `1px solid ${item.status === 'PASS' ? '#86EFAC' : '#FCA5A5'}`,
-                    color: '#FFFFFF',
+                    fontWeight: 600,
+                    background: item.status === 'PASS' ? PALETTE.greenSoft : PALETTE.redSoft,
+                    border: `1px solid ${item.status === 'PASS' ? PALETTE.green : PALETTE.red}`,
+                    color: item.status === 'PASS' ? PALETTE.greenText : PALETTE.redText,
                   }}
                 >
-                  {item.slot}: {item.status} ({Math.round(item.conf * 100)}%)
+                  {item.slot} · {item.status} ({Math.round(item.conf * 100)}%)
                 </span>
               ))}
             </div>
           )}
-
-          <div className="font-mono" style={{ fontSize: 13, opacity: 0.9 }}>
-            PART: {activeLock.dataMatrix} · OPERATOR: {activeLock.operatorName || 'UNASSIGNED'} · {activeLock.shiftName || ''}
-          </div>
 
           <form
             onSubmit={handleUnlock}
@@ -1451,11 +1241,11 @@ export default function ShopFloorVisionMonitorPage() {
             style={{
               marginTop: 8,
               width: '100%',
-              maxWidth: 720,
-              background: 'rgba(18, 17, 15, 0.5)',
-              border: '1px solid rgba(255,255,255,0.22)',
-              borderRadius: 12,
-              padding: 18,
+              maxWidth: 680,
+              background: 'rgba(10, 10, 10, 0.55)',
+              border: `1px solid ${PALETTE.hairline}`,
+              borderRadius: 10,
+              padding: 16,
               display: 'grid',
               gridTemplateColumns: '1fr 1fr 1fr auto',
               gap: 10,
@@ -1492,12 +1282,12 @@ export default function ShopFloorVisionMonitorPage() {
               type="submit"
               disabled={clearing}
               className="btn"
-              style={{ minHeight: 38, background: '#FAF8F5', color: '#7F1D1D', fontWeight: 800, gap: 6 }}
+              style={{ minHeight: 38, background: '#FFFFFF', color: PALETTE.redSurface, fontWeight: 700, gap: 6 }}
             >
               <Unlock size={14} /> {clearing ? '...' : 'CLEAR'}
             </button>
           </form>
-          {clearErr && <div className="font-mono" style={{ fontSize: 12, color: '#FFD6D6' }}>{clearErr}</div>}
+          {clearErr && <div className="font-mono" style={{ fontSize: 12, color: PALETTE.redText }}>{clearErr}</div>}
         </div>
       )}
 
@@ -1507,7 +1297,7 @@ export default function ShopFloorVisionMonitorPage() {
           style={{
             position: 'fixed',
             inset: 0,
-            background: 'rgba(10, 9, 8, 0.82)',
+            background: 'rgba(0, 0, 0, 0.78)',
             backdropFilter: 'blur(6px)',
             zIndex: 85,
             display: 'flex',
@@ -1520,24 +1310,24 @@ export default function ShopFloorVisionMonitorPage() {
           <div
             style={{
               width: '100%',
-              maxWidth: 420,
-              background: '#1C1A18',
-              border: '1px solid rgba(255,255,255,0.14)',
-              borderRadius: 14,
+              maxWidth: 400,
+              background: PALETTE.surface,
+              border: `1px solid ${PALETTE.hairline}`,
+              borderRadius: 12,
               padding: 22,
-              color: '#F5F2ED',
+              color: PALETTE.textPrimary,
             }}
             onClick={(e) => e.stopPropagation()}
           >
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 12 }}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 14 }}>
               <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-                <ScanBarcode size={18} color="#4ADE80" />
-                <span style={{ fontSize: 15, fontWeight: 700 }}>Scan / Enter 2D Data Matrix</span>
+                <ScanBarcode size={16} color={PALETTE.green} />
+                <span style={{ fontSize: 14, fontWeight: 600 }}>Enter 2D Data Matrix</span>
               </div>
               <button
                 type="button"
                 onClick={() => setShowManualScan(false)}
-                style={{ background: 'none', border: 'none', color: '#A39C92', cursor: 'pointer' }}
+                style={{ background: 'none', border: 'none', color: PALETTE.textMuted, cursor: 'pointer' }}
               >
                 <X size={16} />
               </button>
@@ -1553,21 +1343,21 @@ export default function ShopFloorVisionMonitorPage() {
                 type="text"
                 autoFocus
                 className="input input-mono"
-                placeholder="e.g. CIE-6443124-261219-001"
+                placeholder="CIE-6443124-261219-001"
                 value={manualScanVal}
                 onChange={(e) => setManualScanVal(e.target.value)}
-                style={{ minHeight: 42, background: '#11100F', color: '#F5F2ED', border: '1px solid rgba(255,255,255,0.18)' }}
+                style={{ minHeight: 40, background: PALETTE.bg, color: PALETTE.textPrimary, border: `1px solid ${PALETTE.hairline}` }}
               />
               <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8 }}>
                 <button
                   type="button"
                   onClick={() => setShowManualScan(false)}
                   style={{
-                    background: 'rgba(255,255,255,0.08)',
-                    color: '#E7E5E4',
-                    border: 'none',
-                    borderRadius: 8,
-                    padding: '9px 14px',
+                    background: 'transparent',
+                    color: PALETTE.textMuted,
+                    border: `1px solid ${PALETTE.hairline}`,
+                    borderRadius: 6,
+                    padding: '8px 14px',
                     fontSize: 12,
                     cursor: 'pointer',
                   }}
@@ -1578,18 +1368,18 @@ export default function ShopFloorVisionMonitorPage() {
                   type="submit"
                   disabled={!manualScanVal.trim()}
                   style={{
-                    background: '#16A34A',
-                    color: '#FFFFFF',
+                    background: PALETTE.green,
+                    color: '#042218',
                     border: 'none',
-                    borderRadius: 8,
-                    padding: '9px 16px',
+                    borderRadius: 6,
+                    padding: '8px 16px',
                     fontSize: 12,
                     fontWeight: 700,
                     cursor: manualScanVal.trim() ? 'pointer' : 'not-allowed',
-                    opacity: manualScanVal.trim() ? 1 : 0.5,
+                    opacity: manualScanVal.trim() ? 1 : 0.45,
                   }}
                 >
-                  Start 4-Camera Inspection
+                  Start Inspection
                 </button>
               </div>
             </form>
@@ -1597,13 +1387,13 @@ export default function ShopFloorVisionMonitorPage() {
         </div>
       )}
 
-      {/* End Shift / RFID Tap-Out or Next-Shift Handover Modal */}
+      {/* End Shift / RFID Tap-Out Modal */}
       {showTapOutModal && (
         <div
           style={{
             position: 'fixed',
             inset: 0,
-            background: 'rgba(10, 9, 8, 0.82)',
+            background: 'rgba(0, 0, 0, 0.78)',
             backdropFilter: 'blur(6px)',
             zIndex: 85,
             display: 'flex',
@@ -1616,31 +1406,31 @@ export default function ShopFloorVisionMonitorPage() {
           <div
             style={{
               width: '100%',
-              maxWidth: 420,
-              background: '#1C1A18',
-              border: '1px solid rgba(255,255,255,0.12)',
-              borderRadius: 14,
-              padding: 24,
-              color: '#F5F2ED',
+              maxWidth: 400,
+              background: PALETTE.surface,
+              border: `1px solid ${PALETTE.hairline}`,
+              borderRadius: 12,
+              padding: 22,
+              color: PALETTE.textPrimary,
             }}
             onClick={(e) => e.stopPropagation()}
           >
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 14 }}>
               <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-                <Nfc size={18} color="#C49590" />
-                <span style={{ fontSize: 15, fontWeight: 700 }}>End Shift / RFID Tap-Out</span>
+                <Nfc size={16} color={PALETTE.sand} />
+                <span style={{ fontSize: 14, fontWeight: 600 }}>End Shift / RFID Tap-Out</span>
               </div>
               <button
                 type="button"
                 onClick={() => setShowTapOutModal(false)}
-                style={{ background: 'none', border: 'none', color: '#A39C92', cursor: 'pointer' }}
+                style={{ background: 'none', border: 'none', color: PALETTE.textMuted, cursor: 'pointer' }}
               >
                 <X size={16} />
               </button>
             </div>
-            <p style={{ fontSize: 12, color: '#A39C92', margin: '0 0 14px', lineHeight: 1.5 }}>
-              Tap your RFID / NFC card to sign out of <strong style={{ color: '#F5F2ED' }}>{summary?.activeSession?.shiftName || 'your shift'}</strong>,
-              or tap the incoming operator&apos;s card to hand over the station immediately.
+            <p style={{ fontSize: 12, color: PALETTE.textMuted, margin: '0 0 14px', lineHeight: 1.5 }}>
+              Tap your RFID card to sign out of <strong style={{ color: PALETTE.textPrimary }}>{summary?.activeSession?.shiftName || 'your shift'}</strong>,
+              or tap the next operator&apos;s badge to hand over immediately.
             </p>
             <form onSubmit={handleEndShiftLogout} style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
               <input
@@ -1650,40 +1440,40 @@ export default function ShopFloorVisionMonitorPage() {
                 placeholder="Tap RFID / NFC badge..."
                 value={tapOutBadge}
                 onChange={(e) => setTapOutBadge(e.target.value)}
-                style={{ minHeight: 40, background: '#11100F', color: '#F5F2ED', border: '1px solid rgba(255,255,255,0.16)' }}
+                style={{ minHeight: 40, background: PALETTE.bg, color: PALETTE.textPrimary, border: `1px solid ${PALETTE.hairline}` }}
               />
-              {tapOutErr && <div style={{ fontSize: 12, color: '#FCA5A5' }}>{tapOutErr}</div>}
+              {tapOutErr && <div style={{ fontSize: 12, color: PALETTE.redText }}>{tapOutErr}</div>}
               <div style={{ display: 'flex', gap: 8, justifyContent: 'flex-end' }}>
                 <button
                   type="button"
                   disabled={tapOutBusy}
                   onClick={() => handleEndShiftLogout()}
                   style={{
-                    background: '#8B3A3A',
+                    background: PALETTE.red,
                     color: '#FFFFFF',
                     border: 'none',
-                    borderRadius: 8,
-                    padding: '9px 14px',
+                    borderRadius: 6,
+                    padding: '8px 14px',
                     fontSize: 12,
                     fontWeight: 600,
                     cursor: 'pointer',
                   }}
                 >
-                  {tapOutBusy ? 'Signing Out...' : 'Sign Out Now'}
+                  {tapOutBusy ? 'Signing Out...' : 'Sign Out'}
                 </button>
                 <button
                   type="submit"
                   disabled={tapOutBusy || !tapOutBadge.trim()}
                   style={{
-                    background: '#69403C',
-                    color: '#FFFFFF',
+                    background: PALETTE.textPrimary,
+                    color: PALETTE.bg,
                     border: 'none',
-                    borderRadius: 8,
-                    padding: '9px 16px',
+                    borderRadius: 6,
+                    padding: '8px 16px',
                     fontSize: 12,
                     fontWeight: 700,
                     cursor: tapOutBusy || !tapOutBadge.trim() ? 'not-allowed' : 'pointer',
-                    opacity: tapOutBusy || !tapOutBadge.trim() ? 0.5 : 1,
+                    opacity: tapOutBusy || !tapOutBadge.trim() ? 0.45 : 1,
                   }}
                 >
                   Confirm Badge
