@@ -603,13 +603,23 @@ public class VisionService {
             escalationRepository.save(latestPrior);
         }
 
+        List<VisionCheckpointDto> failedCps = dto.getCheckpoints() == null
+                ? Collections.emptyList()
+                : dto.getCheckpoints().stream()
+                        .filter(c -> "FAIL".equalsIgnoreCase(c.getResult()))
+                        .collect(Collectors.toList());
+
+        int computedDefects = !failedCps.isEmpty()
+                ? failedCps.size()
+                : (dto.getDefectsFound() != null ? dto.getDefectsFound() : 0);
+
         VisionInspectionResult result = VisionInspectionResult.builder()
                 .partId(dto.getPartId() != null && !dto.getPartId().isBlank() ? dto.getPartId() : dm)
                 .dataMatrix(dm)
                 .overallResult(dto.getOverallResult() != null ? dto.getOverallResult().toUpperCase() : "PASS")
                 .inspectionMethod(dto.getInspectionMethod() != null ? dto.getInspectionMethod() : "AI_OPTICAL_STATION")
                 .inspectedAt(parsedInspectedAt)
-                .defectsFound(dto.getDefectsFound() != null ? dto.getDefectsFound() : 0)
+                .defectsFound(computedDefects)
                 .operatorId(operatorId)
                 .operatorName(operatorName)
                 .operatorNfcUid(operatorNfcUid)
@@ -645,13 +655,60 @@ public class VisionService {
 
         VisionNcEscalation createdEscalation = null;
         if ("FAIL".equalsIgnoreCase(savedResult.getOverallResult())) {
-            VisionCheckpointDto failedCp = null;
-            if (dto.getCheckpoints() != null) {
-                failedCp = dto.getCheckpoints().stream()
-                        .filter(c -> "FAIL".equalsIgnoreCase(c.getResult()))
-                        .findFirst()
-                        .orElse(null);
-            }
+            String combinedIds = failedCps.stream()
+                    .map(VisionCheckpointDto::getId)
+                    .filter(Objects::nonNull)
+                    .filter(s -> !s.isBlank())
+                    .distinct()
+                    .collect(Collectors.joining(", "));
+            if (combinedIds.isBlank()) combinedIds = "GENERAL";
+            if (combinedIds.length() > 100) combinedIds = combinedIds.substring(0, 97) + "...";
+
+            String combinedNames = failedCps.stream()
+                    .map(VisionCheckpointDto::getName)
+                    .filter(Objects::nonNull)
+                    .filter(s -> !s.isBlank())
+                    .distinct()
+                    .collect(Collectors.joining(" + "));
+            if (combinedNames.isBlank()) combinedNames = "Missing Machining Operation";
+            if (combinedNames.length() > 255) combinedNames = combinedNames.substring(0, 252) + "...";
+
+            String combinedBalloons = failedCps.stream()
+                    .map(VisionCheckpointDto::getBalloon)
+                    .filter(Objects::nonNull)
+                    .filter(s -> !s.isBlank())
+                    .distinct()
+                    .collect(Collectors.joining(", "));
+            if (combinedBalloons.isBlank()) combinedBalloons = null;
+            else if (combinedBalloons.length() > 100) combinedBalloons = combinedBalloons.substring(0, 97) + "...";
+
+            String combinedDefectTypes = failedCps.stream()
+                    .map(VisionCheckpointDto::getDefectType)
+                    .filter(Objects::nonNull)
+                    .filter(s -> !s.isBlank())
+                    .distinct()
+                    .collect(Collectors.joining(" + "));
+            if (combinedDefectTypes.isBlank()) combinedDefectTypes = "MISSING_OPERATION";
+            if (combinedDefectTypes.length() > 255) combinedDefectTypes = combinedDefectTypes.substring(0, 252) + "...";
+
+            String combinedAiClasses = failedCps.stream()
+                    .map(VisionCheckpointDto::getAiClass)
+                    .filter(Objects::nonNull)
+                    .filter(s -> !s.isBlank())
+                    .distinct()
+                    .collect(Collectors.joining(", "));
+            if (combinedAiClasses.isBlank()) combinedAiClasses = null;
+            else if (combinedAiClasses.length() > 100) combinedAiClasses = combinedAiClasses.substring(0, 97) + "...";
+
+            Double avgFailConf = failedCps.stream()
+                    .map(VisionCheckpointDto::getAiConfidence)
+                    .filter(Objects::nonNull)
+                    .mapToDouble(Double::doubleValue)
+                    .average()
+                    .stream()
+                    .boxed()
+                    .findFirst()
+                    .orElse(null);
 
             String ncCode = "VNC-" + ZonedDateTime.now(IST).format(NC_TS_FMT) + "-" +
                     String.format("%03d", NC_SEQ.updateAndGet(n -> (n + 1) % 1000));
@@ -661,16 +718,12 @@ public class VisionService {
                     .inspectionResultId(savedResult.getId())
                     .partId(savedResult.getPartId())
                     .dataMatrix(dm)
-                    .missingOperationId(failedCp != null ? failedCp.getId() : "GENERAL")
-                    .missingOperationName(failedCp != null && failedCp.getName() != null
-                            ? failedCp.getName()
-                            : "Missing Machining Operation")
-                    .balloon(failedCp != null ? failedCp.getBalloon() : null)
-                    .defectType(failedCp != null && failedCp.getDefectType() != null
-                            ? failedCp.getDefectType()
-                            : "MISSING_OPERATION")
-                    .aiClass(failedCp != null ? failedCp.getAiClass() : null)
-                    .aiConfidence(failedCp != null ? failedCp.getAiConfidence() : null)
+                    .missingOperationId(combinedIds)
+                    .missingOperationName(combinedNames)
+                    .balloon(combinedBalloons)
+                    .defectType(combinedDefectTypes)
+                    .aiClass(combinedAiClasses)
+                    .aiConfidence(avgFailConf)
                     .defectImageBase64(null)
                     .operatorId(operatorId)
                     .operatorName(operatorName)

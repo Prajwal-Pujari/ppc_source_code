@@ -310,6 +310,7 @@ export default function AutoVisionInspectionPage() {
     setCompletedSummary(null);
     setCheckpoints(SABRE_CHECKPOINTS.map((spec) => ({ spec, status: 'PENDING' })));
     setActiveIndex(0);
+    setSelectedCamera(SABRE_CHECKPOINTS[0].cameraSlot);
     playTone('start');
   }, [dataMatrix, stepRestSec]);
 
@@ -444,54 +445,37 @@ export default function AutoVisionInspectionPage() {
       );
       setCheckpoints(updated);
 
-      if (!passed) {
-        playTone('fail');
-        const res = await submitVisionResult({
-          partId: 'SABRE-TURBINE-HOUSING',
-          dataMatrix: activeSerial,
-          overallResult: 'FAIL',
-          inspectionMethod: autonomous ? 'AI_AUTONOMOUS_MVBLUEFOX' : 'AI_OPTICAL_MVBLUEFOX',
-          inspectedAt: new Date().toISOString(),
-          defectsFound: 1,
-          operatorId: shiftSession?.userId || currentUser?.id,
-          operatorName: shiftSession?.operatorName || currentUser?.fullName,
-          operatorNfcUid: shiftSession?.nfcUid,
-          shiftName: shiftSession?.shiftName || currentShift,
-          cameraStation: STATION_NAME,
-          partSimilarity: live.part_identity?.similarity,
-          checkpoints: buildPayloadCheckpoints(updated),
-        });
-        setActiveLock(res.escalation || null);
-        setCompletedSummary({
-          serial: activeSerial,
-          result: 'FAIL',
-          scanAttempt: res.scanAttempt || 1,
-          isRepeatNc: Boolean(res.isRepeatNc),
-          priorNcCode: res.priorNcCode,
-        });
-        await refreshMesState();
-      } else if (activeIndex < checkpoints.length - 1) {
-        playTone('pass');
-        const restMs = stepRestSec * 1000;
-        stepCooldownUntilRef.current = Date.now() + restMs;
-        setRestRemainingSec(stepRestSec);
-        setActiveIndex(activeIndex + 1);
+      // Always complete ALL 4 checkpoints one-by-one before raising final PASS or consolidated NC!
+      if (activeIndex < checkpoints.length - 1) {
+        playTone(passed ? 'pass' : 'fail');
+        const nextIdx = activeIndex + 1;
+        const nextSpec = checkpoints[nextIdx].spec;
+        const nextSlotConnected = Boolean(quadSlots[nextSpec.cameraSlot]?.camera?.connected);
+        if (nextSlotConnected) {
+          setSelectedCamera(nextSpec.cameraSlot);
+        }
+        const restSecEffective = nextSlotConnected ? Math.min(1, stepRestSec) : stepRestSec;
+        stepCooldownUntilRef.current = Date.now() + restSecEffective * 1000;
+        setRestRemainingSec(restSecEffective);
+        setActiveIndex(nextIdx);
         setStageMessage({
-          type: 'pass',
-          text:
-            currentSpec.id === 'THD_M6_3'
-              ? `Verified M6 Thread #3 (${Math.round(aiConf * 100)}%) — M6 #1 & #2 passed by inference. Resting ${stepRestSec}s to position next hole.`
-              : `Verified ${currentSpec.shortName} (${Math.round(aiConf * 100)}%). Resting ${stepRestSec}s to position next checkpoint.`,
+          type: passed ? 'pass' : 'error',
+          text: passed
+            ? `Verified ${currentSpec.shortName} (${Math.round(aiConf * 100)}%). Checking ${nextSpec.cameraSlot} · ${nextSpec.shortName} next.`
+            : `Defect logged on ${currentSpec.shortName} (${Math.round(aiConf * 100)}%). Continuing to ${nextSpec.cameraSlot} · ${nextSpec.shortName} so ALL 4 checks are included in NC.`,
         });
       } else {
-        playTone('complete');
+        const failedItems = updated.filter((c) => c.status === 'FAILED');
+        const overallPass = failedItems.length === 0;
+        playTone(overallPass ? 'complete' : 'fail');
+
         const res = await submitVisionResult({
           partId: 'SABRE-TURBINE-HOUSING',
           dataMatrix: activeSerial,
-          overallResult: 'PASS',
+          overallResult: overallPass ? 'PASS' : 'FAIL',
           inspectionMethod: autonomous ? 'AI_AUTONOMOUS_MVBLUEFOX' : 'AI_OPTICAL_MVBLUEFOX',
           inspectedAt: new Date().toISOString(),
-          defectsFound: 0,
+          defectsFound: failedItems.length,
           operatorId: shiftSession?.userId || currentUser?.id,
           operatorName: shiftSession?.operatorName || currentUser?.fullName,
           operatorNfcUid: shiftSession?.nfcUid,
@@ -500,21 +484,38 @@ export default function AutoVisionInspectionPage() {
           partSimilarity: live.part_identity?.similarity,
           checkpoints: buildPayloadCheckpoints(updated),
         });
-        lastCompletedSerialRef.current = { serial: activeSerial, at: Date.now() };
-        setCompletedSummary({
-          serial: activeSerial,
-          result: 'PASS',
-          scanAttempt: res.scanAttempt || 1,
-          isRepeatNc: Boolean(res.isRepeatNc),
-          priorNcCode: res.priorNcCode,
-        });
-        setStageMessage({
-          type: 'pass',
-          text: `Sabre Turbine Housing ${activeSerial} passed all 6 operational checks and saved to PostgreSQL.`,
-        });
-        if (autonomous) {
-          setAutoResetCountdown(3);
+
+        if (!overallPass) {
+          setActiveLock(res.escalation || null);
+          setCompletedSummary({
+            serial: activeSerial,
+            result: 'FAIL',
+            scanAttempt: res.scanAttempt || 1,
+            isRepeatNc: Boolean(res.isRepeatNc),
+            priorNcCode: res.priorNcCode,
+          });
+          setStageMessage({
+            type: 'error',
+            text: `All 4 checkpoints audited: ${failedItems.length} defect(s) found (${failedItems.map((f) => f.spec.shortName).join(' + ')}). Consolidated NC raised.`,
+          });
+        } else {
+          lastCompletedSerialRef.current = { serial: activeSerial, at: Date.now() };
+          setCompletedSummary({
+            serial: activeSerial,
+            result: 'PASS',
+            scanAttempt: res.scanAttempt || 1,
+            isRepeatNc: Boolean(res.isRepeatNc),
+            priorNcCode: res.priorNcCode,
+          });
+          setStageMessage({
+            type: 'pass',
+            text: `Sabre Turbine Housing ${activeSerial} passed all 4 camera checkpoints and saved to PostgreSQL.`,
+          });
+          if (autonomous) {
+            setAutoResetCountdown(3);
+          }
         }
+        await refreshMesState();
       }
     } catch (err: any) {
       const msg = err?.response?.data?.error || err?.message || 'Inspection capture failed.';
@@ -524,7 +525,7 @@ export default function AutoVisionInspectionPage() {
       setIsCapturing(false);
       isCapturingRef.current = false;
     }
-  }, [activeLock, activeSerial, activeIndex, checkpoints, engineOnline, live, autonomous, stepRestSec, shiftSession, currentUser, currentShift, refreshMesState]);
+  }, [activeLock, activeSerial, activeIndex, checkpoints, engineOnline, live, quadSlots, autonomous, stepRestSec, shiftSession, currentUser, currentShift, refreshMesState]);
 
   // Auto-reset 3s countdown after PASS in Autonomous Mode so the next part starts hands-free!
   useEffect(() => {
@@ -1394,13 +1395,32 @@ export default function AutoVisionInspectionPage() {
                 }}
               >
                 <div>
-                  <div className="font-mono" style={{ fontSize: 10, color: 'var(--ash)' }}>ACTIVE PART SERIAL</div>
+                  <div className="font-mono" style={{ fontSize: 10, color: 'var(--status-completed)', fontWeight: 700 }}>
+                    ✓ 2D DATA MATRIX SCANNED
+                  </div>
                   <div className="font-mono" style={{ fontSize: 16, fontWeight: 700, color: 'var(--charcoal)' }}>
                     {activeSerial}
                   </div>
                 </div>
-                <span className="badge badge-in-progress">
-                  {completedSummary ? completedSummary.result : 'LIVE AI SCAN'}
+                <span
+                  className="badge"
+                  style={{
+                    background: completedSummary
+                      ? completedSummary.result === 'PASS'
+                        ? 'var(--status-completed)'
+                        : 'var(--status-rejected)'
+                      : fixtureSeated
+                      ? '#DC2626'
+                      : '#D97706',
+                    color: 'white',
+                    fontWeight: 700,
+                  }}
+                >
+                  {completedSummary
+                    ? completedSummary.result
+                    : fixtureSeated
+                    ? `● INSPECTING (${activeIndex + 1}/${checkpoints.length})`
+                    : 'SEAT PART'}
                 </span>
               </div>
             ) : (
