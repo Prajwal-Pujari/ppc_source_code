@@ -414,12 +414,30 @@ tbody tr:hover {
   main {
     padding: 12px !important;
   }
+  .quad-main-layout {
+    flex-direction: column !important;
+    overflow-y: auto !important;
+  }
+  .quad-stage {
+    container-type: normal !important;
+    flex: none !important;
+    padding: 8px !important;
+  }
   .quad-grid {
+    width: 100% !important;
+    height: auto !important;
     grid-template-columns: 1fr !important;
     grid-template-rows: auto !important;
   }
   .quad-grid > div {
-    min-height: 240px !important;
+    aspect-ratio: 4 / 3 !important;
+    width: 100% !important;
+    height: auto !important;
+  }
+  .quad-sidebar {
+    width: 100% !important;
+    border-left: none !important;
+    border-top: 1px solid rgba(255, 255, 255, 0.08) !important;
   }
   .quad-unlock-form {
     grid-template-columns: 1fr !important;
