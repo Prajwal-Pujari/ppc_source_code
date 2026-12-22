@@ -867,7 +867,7 @@ export default function ShopFloorVisionMonitorPage() {
         </div>
       </div>
 
-      {/* FULL-BLEED 2x2 QUAD CAMERA MATRIX — Cameras fill 100% of each pane with ZERO wasted space */}
+      {/* FULL-VIEW 2x2 QUAD CAMERA MATRIX — Shows 100% of each camera's field of view (zero crop, zero stretch) */}
       <div
         className="quad-grid"
         style={{
@@ -875,8 +875,8 @@ export default function ShopFloorVisionMonitorPage() {
           display: 'grid',
           gridTemplateColumns: '1fr 1fr',
           gridTemplateRows: '1fr 1fr',
-          gap: 5,
-          padding: 5,
+          gap: 4,
+          padding: 4,
           minHeight: 0,
           overflow: 'hidden',
         }}
@@ -905,17 +905,20 @@ export default function ShopFloorVisionMonitorPage() {
               key={cp.id}
               style={{
                 position: 'relative',
-                background: '#0F0F0E',
+                background: '#080808',
                 borderRadius: 6,
                 overflow: 'hidden',
                 border: `${tileBorderW}px solid ${tileBorder}`,
                 boxSizing: 'border-box',
                 minHeight: 0,
                 minWidth: 0,
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'center',
                 transition: 'border-color 0.2s ease',
               }}
             >
-              {/* Full-Bleed Camera Feed (Covers 100% of pane — zero pillarbox bars!) */}
+              {/* True Uncropped 4:3 Camera Feed — Shows 100% of what the sensor sees without zooming or stretching */}
               {engineOnline ? (
                 <img
                   src={`${engineUrl}/api/cameras/${cp.cameraSlot}/stream?quality=78`}
@@ -923,7 +926,7 @@ export default function ShopFloorVisionMonitorPage() {
                   style={{
                     width: '100%',
                     height: '100%',
-                    objectFit: 'cover',
+                    objectFit: 'contain',
                     display: 'block',
                     opacity: isQueued ? 0.52 : 1,
                     transition: 'opacity 0.2s ease',
