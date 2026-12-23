@@ -1,7 +1,5 @@
 package com.mes.factory.service;
 
-import com.fasterxml.jackson.core.type.TypeReference;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import com.mes.factory.entity.postgres.VisionIotSettings;
 import com.mes.factory.entity.postgres.VisionNcEscalation;
 import com.mes.factory.exception.BusinessException;
@@ -10,9 +8,6 @@ import com.mes.factory.repository.postgres.VisionNcEscalationRepository;
 import jakarta.annotation.PreDestroy;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
-import org.springframework.http.HttpEntity;
-import org.springframework.http.HttpHeaders;
-import org.springframework.http.MediaType;
 import org.springframework.http.client.SimpleClientHttpRequestFactory;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Service;
@@ -20,6 +15,9 @@ import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.client.RestTemplate;
 
 import java.io.File;
+import java.net.DatagramPacket;
+import java.net.DatagramSocket;
+import java.net.InetAddress;
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
@@ -36,32 +34,49 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicLong;
+import java.util.concurrent.locks.LockSupport;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 @Service
 public class IotService {
 
     private static final Logger log = LoggerFactory.getLogger(IotService.class);
+
+    // ESP32 Wi-Fi GPIO25 DAC Audio Streaming Parameters (matches ESP32 firmware exactly)
+    private static final int SAMPLE_RATE = 44100;
+    private static final int MAX_MONO_SAMPLES_PER_PACKET = 512;
+    private static final int PACKET_BYTES = MAX_MONO_SAMPLES_PER_PACKET * 2; // 1024 bytes (signed 16-bit LE mono)
+    private static final long PACKET_DURATION_NANOS = 11_609_977L; // 512 / 44100 sec = 11.61 ms
+    private static final int DEFAULT_UDP_PORT = 12345;
+    private static final int MAX_TTS_CACHE_SIZE = 40;
+
+    private static final Pattern ESP32_VOL_PATTERN = Pattern.compile("id=['\"]v['\"]>(\\d+)%");
     private static final Set<String> VALID_ALARM_MODES = Set.of(
             "VOICE_WITH_FALLBACK",
             "SIREN_ONLY",
             "ALTERNATE_SIREN_VOICE"
     );
-    private static final int MAX_TTS_CACHE_SIZE = 40;
 
     private final RestTemplate restTemplate;
-    private final ObjectMapper objectMapper;
     private final VisionIotSettingsRepository settingsRepository;
     private final VisionNcEscalationRepository escalationRepository;
 
-    // Single-threaded daemon executor so audio uploads to ESP32 never collide and HTTP requests never block
+    // Single-threaded daemon executor so automatic NC alarms run asynchronously without blocking HTTP calls
     private final ExecutorService alarmExecutor = Executors.newSingleThreadExecutor(r -> {
-        Thread t = new Thread(r, "aqs-iot-alarm");
+        Thread t = new Thread(r, "aqs-iot-udp-alarm");
         t.setDaemon(true);
         return t;
     });
 
-    // Cached RAW PCM clips (44.1kHz stereo s16le) by normalized phrase to avoid re-fetching Google TTS on repeats
-    private final Map<String, byte[]> ttsRawCache = new ConcurrentHashMap<>();
+    // Cached 44.1kHz 16-bit signed MONO PCM clips
+    private final Map<String, byte[]> ttsMonoPcmCache = new ConcurrentHashMap<>();
+    private final Map<String, byte[]> builtInSoundCache = new ConcurrentHashMap<>();
+
+    // Preemptible UDP playback synchronization (allows stopping active audio within 12 ms on NC clear/mute)
+    private final Object udpStreamLock = new Object();
+    private final AtomicLong playbackGeneration = new AtomicLong(0);
 
     // Live runtime state for active NC alarm monitoring
     private final AtomicBoolean dispatchInFlight = new AtomicBoolean(false);
@@ -78,81 +93,105 @@ public class IotService {
     private volatile String lastError = null;
 
     public IotService(
-            ObjectMapper objectMapper,
             VisionIotSettingsRepository settingsRepository,
             VisionNcEscalationRepository escalationRepository
     ) {
-        this.objectMapper = objectMapper;
         this.settingsRepository = settingsRepository;
         this.escalationRepository = escalationRepository;
 
         SimpleClientHttpRequestFactory factory = new SimpleClientHttpRequestFactory();
-        factory.setConnectTimeout(3000);
-        factory.setReadTimeout(10000);
+        factory.setConnectTimeout(2500);
+        factory.setReadTimeout(8000);
         this.restTemplate = new RestTemplate(factory);
     }
 
     @PreDestroy
     public void shutdown() {
+        playbackGeneration.incrementAndGet();
         alarmExecutor.shutdownNow();
     }
 
     // -------------------------------------------------------------------------
-    // Direct ESP32 Commands (Exact ESP32 Audio Announcer v15.0 HTTP Protocol)
+    // Direct ESP32 Commands (Wi-Fi UDP 12345 44.1kHz Mono PCM + HTTP /vol)
     // -------------------------------------------------------------------------
-    public void triggerDevice(String ipAddress, String sound) {
+    public void triggerDevice(String ipAddress, Integer udpPort, String sound) {
         String host = normalizeHost(ipAddress);
-        String soundParam = (sound != null && !sound.isBlank())
-                ? "?sound=" + URLEncoder.encode(sound.trim(), StandardCharsets.UTF_8)
-                : "";
-        String url = "http://" + host + "/trigger" + soundParam;
+        int port = resolveUdpPort(udpPort);
+        String soundKey = (sound == null || sound.isBlank()) ? "emergency.raw" : sound.trim();
+
         try {
-            log.info("Triggering IoT device at {}", url);
-            String response = restTemplate.getForObject(url, String.class);
-            log.info("IoT device response: {}", response);
+            byte[] pcm = getBuiltInSoundPcm(soundKey);
+            log.info("Streaming built-in alarm '{}' to ESP32 UDP {}:{} ({} bytes)", soundKey, extractUdpHost(host), port, pcm.length);
+            streamMonoPcmOverUdp(host, port, pcm);
+        } catch (BusinessException be) {
+            throw be;
         } catch (Exception e) {
-            log.error("Failed to trigger IoT device at {}: {}", url, e.getMessage());
+            log.error("Failed to stream alarm to ESP32 {}:{}: {}", host, port, e.getMessage());
             throw new BusinessException(
-                    "Could not connect to IoT device at " + host + ". Ensure it is powered on and connected to the same network.",
+                    "Could not stream alarm to ESP32 at " + host + ":" + port + ". Verify IP address and Wi-Fi connection.",
                     "IOT_CONNECTION_FAILED"
             );
         }
     }
 
-    public void chimeDevice(String ipAddress) {
+    public void chimeDevice(String ipAddress, Integer udpPort) {
         String host = normalizeHost(ipAddress);
-        String url = "http://" + host + "/chime";
+        int port = resolveUdpPort(udpPort);
         try {
-            log.info("Sending confirmation chime to IoT device at {}", url);
-            String response = restTemplate.getForObject(url, String.class);
-            log.info("IoT chime response: {}", response);
+            byte[] pcm = getBuiltInSoundPcm("chime");
+            log.info("Streaming all-clear chime to ESP32 UDP {}:{} ({} bytes)", extractUdpHost(host), port, pcm.length);
+            streamMonoPcmOverUdp(host, port, pcm);
+        } catch (BusinessException be) {
+            throw be;
         } catch (Exception e) {
-            log.error("Failed to chime IoT device at {}: {}", url, e.getMessage());
-            throw new BusinessException(
-                    "Could not send chime to IoT device at " + host + ".",
-                    "IOT_CONNECTION_FAILED"
-            );
+            log.error("Failed to stream chime to ESP32 {}:{}: {}", host, port, e.getMessage());
+            throw new BusinessException("Could not stream chime to ESP32 at " + host + ":" + port + ".", "IOT_CONNECTION_FAILED");
         }
     }
 
-    public void speakToDevice(String ipAddress, String text) {
+    public void speakToDevice(String ipAddress, Integer udpPort, String text) {
         String host = normalizeHost(ipAddress);
+        int port = resolveUdpPort(udpPort);
         if (text == null || text.isBlank()) {
             throw new BusinessException("Voice message text is required.", "VOICE_FAILED");
         }
         String cleanText = text.trim();
         try {
-            byte[] rawBytes = synthesizeOrGetCachedRawPcm(cleanText);
-            uploadRawPcmToEsp32(host, rawBytes);
+            byte[] monoPcm = synthesizeOrGetCachedMonoPcm(cleanText);
+            log.info("Streaming voice TTS '{}' to ESP32 UDP {}:{} ({} bytes)", cleanText, extractUdpHost(host), port, monoPcm.length);
+            streamMonoPcmOverUdp(host, port, monoPcm);
         } catch (BusinessException be) {
             throw be;
         } catch (Exception e) {
-            log.error("Failed to generate and upload voice message to {}: {}", host, e.getMessage(), e);
-            throw new BusinessException("Failed to generate and send voice message: " + e.getMessage(), "VOICE_FAILED");
+            log.error("Failed to generate and stream voice message to {}:{}: {}", host, port, e.getMessage(), e);
+            throw new BusinessException("Failed to generate and stream voice message: " + e.getMessage(), "VOICE_FAILED");
         }
     }
 
-    public Map<String, Object> pingDevice(String ipAddress) {
+    public int setDeviceVolume(String ipAddress, int volumePercent) {
+        String host = normalizeHost(ipAddress);
+        int clamped = Math.max(0, Math.min(100, volumePercent));
+        String url = "http://" + host + "/vol?v=" + clamped;
+        try {
+            String resp = restTemplate.getForObject(url, String.class);
+            if (resp != null && !resp.isBlank()) {
+                try {
+                    return Integer.parseInt(resp.trim());
+                } catch (NumberFormatException ignored) {
+                }
+            }
+            return clamped;
+        } catch (Exception e) {
+            log.error("Failed to set ESP32 volume at {}: {}", url, e.getMessage());
+            throw new BusinessException("Could not reach ESP32 volume endpoint at " + host + ".", "IOT_CONNECTION_FAILED");
+        }
+    }
+
+    public void stopCurrentAudio() {
+        playbackGeneration.incrementAndGet();
+    }
+
+    public Map<String, Object> pingDevice(String ipAddress, Integer udpPort) {
         Map<String, Object> out = new LinkedHashMap<>();
         String host;
         try {
@@ -163,28 +202,232 @@ public class IotService {
             return out;
         }
 
-        String url = "http://" + host + "/status";
+        int port = resolveUdpPort(udpPort);
+        String url = "http://" + host + "/";
         try {
-            String rawJson = restTemplate.getForObject(url, String.class);
+            String html = restTemplate.getForObject(url, String.class);
+            Integer parsedVolume = null;
+            if (html != null) {
+                Matcher m = ESP32_VOL_PATTERN.matcher(html);
+                if (m.find()) {
+                    parsedVolume = Integer.parseInt(m.group(1));
+                }
+            }
             out.put("online", true);
             out.put("host", host);
-            if (rawJson != null && !rawJson.isBlank()) {
-                Map<String, Object> parsed = objectMapper.readValue(rawJson, new TypeReference<>() {});
-                out.putAll(parsed);
+            out.put("ip", extractUdpHost(host));
+            out.put("udpPort", port);
+            out.put("mode", "WIFI_DAC_UDP");
+            out.put("outputPin", "GPIO25 (DAC1)");
+            out.put("status", "ONLINE");
+            if (parsedVolume != null) {
+                out.put("volumePercent", parsedVolume);
             }
             return out;
         } catch (Exception e) {
             out.put("online", false);
             out.put("host", host);
-            out.put("bluetoothConnected", false);
-            out.put("error", "Unreachable (" + host + ")");
+            out.put("udpPort", port);
+            out.put("mode", "WIFI_DAC_UDP");
+            out.put("error", "Unreachable (" + host + ") — check ESP32 power & Wi-Fi");
             return out;
         }
     }
 
-    private byte[] synthesizeOrGetCachedRawPcm(String cleanText) throws Exception {
+    // -------------------------------------------------------------------------
+    // Real-Time Paced UDP PCM Streamer (44.1 kHz, 16-bit Signed LE Mono)
+    // -------------------------------------------------------------------------
+    private void streamMonoPcmOverUdp(String host, int udpPort, byte[] pcmBytes) throws Exception {
+        if (pcmBytes == null || pcmBytes.length == 0) {
+            return;
+        }
+        String udpHost = extractUdpHost(host);
+        InetAddress addr = InetAddress.getByName(udpHost);
+
+        // Preempt any currently playing audio clip cleanly within 12 ms
+        long myGen = playbackGeneration.incrementAndGet();
+
+        synchronized (udpStreamLock) {
+            if (playbackGeneration.get() != myGen) {
+                return;
+            }
+
+            try (DatagramSocket socket = new DatagramSocket()) {
+                byte[] silencePkt = new byte[PACKET_BYTES];
+
+                // 1. Short 3-packet (~35ms) silence pre-roll to gently wake DAC & pre-fill DMA jitter buffer
+                for (int p = 0; p < 3; p++) {
+                    if (playbackGeneration.get() != myGen) {
+                        return;
+                    }
+                    socket.send(new DatagramPacket(silencePkt, PACKET_BYTES, addr, udpPort));
+                    LockSupport.parkNanos(2_000_000L);
+                }
+
+                // 2. Stream audio packets with drift-free System.nanoTime() pacing (11.61 ms per 512 mono samples)
+                long startNanos = System.nanoTime();
+                int totalBytes = pcmBytes.length;
+                byte[] pktBuf = new byte[PACKET_BYTES];
+                int packetIndex = 0;
+
+                for (int offset = 0; offset < totalBytes; offset += PACKET_BYTES) {
+                    if (playbackGeneration.get() != myGen) {
+                        // Send 2 quick silent packets so DAC smoothly returns to mid-scale with zero pop
+                        socket.send(new DatagramPacket(silencePkt, PACKET_BYTES, addr, udpPort));
+                        socket.send(new DatagramPacket(silencePkt, PACKET_BYTES, addr, udpPort));
+                        return;
+                    }
+
+                    int len = Math.min(PACKET_BYTES, totalBytes - offset);
+                    System.arraycopy(pcmBytes, offset, pktBuf, 0, len);
+                    if (len < PACKET_BYTES) {
+                        // Pad final partial packet with zero silence so no click/artifact occurs
+                        java.util.Arrays.fill(pktBuf, len, PACKET_BYTES, (byte) 0);
+                    }
+
+                    // Keep 2 packets ahead in the ESP32's 16-packet DMA buffer, then pace strictly at 44,100 Hz
+                    if (packetIndex >= 2) {
+                        long targetNanos = startNanos + (long) (packetIndex - 1) * PACKET_DURATION_NANOS;
+                        long remaining = targetNanos - System.nanoTime();
+                        if (remaining > 500_000L) {
+                            LockSupport.parkNanos(remaining);
+                        }
+                    }
+
+                    socket.send(new DatagramPacket(pktBuf, PACKET_BYTES, addr, udpPort));
+                    packetIndex++;
+                }
+
+                // 3. 3-packet (~35ms) trailing silence so DAC parks cleanly before ESP32 idle timeout (250ms)
+                for (int p = 0; p < 3; p++) {
+                    long targetNanos = startNanos + (long) (packetIndex - 1) * PACKET_DURATION_NANOS;
+                    long remaining = targetNanos - System.nanoTime();
+                    if (remaining > 500_000L) {
+                        LockSupport.parkNanos(remaining);
+                    }
+                    socket.send(new DatagramPacket(silencePkt, PACKET_BYTES, addr, udpPort));
+                    packetIndex++;
+                }
+            }
+        }
+    }
+
+    // -------------------------------------------------------------------------
+    // Offline Studio-Clean PCM Audio Synthesizers (44.1 kHz, 16-bit Signed Mono)
+    // -------------------------------------------------------------------------
+    private byte[] getBuiltInSoundPcm(String soundKey) {
+        String key = soundKey.toLowerCase(Locale.ROOT);
+        return builtInSoundCache.computeIfAbsent(key, k -> {
+            if (k.contains("chime")) {
+                return synthesizeConfirmationChimePcm();
+            }
+            if (k.contains("finish") || k.contains("buzzer") || k.contains("horn")) {
+                return synthesizeUrgentBuzzerPcm();
+            }
+            return synthesizeEmergencySirenPcm();
+        });
+    }
+
+    /**
+     * Two-cycle industrial emergency siren (650 Hz <-> 1380 Hz, ~2.2 seconds, 44.1 kHz mono s16le).
+     */
+    private byte[] synthesizeEmergencySirenPcm() {
+        double durationSec = 2.2;
+        int totalSamples = (int) (SAMPLE_RATE * durationSec);
+        byte[] pcm = new byte[totalSamples * 2];
+        double phase = 0.0;
+        double fadeSamples = SAMPLE_RATE * 0.025; // 25 ms click-free fade
+
+        for (int i = 0; i < totalSamples; i++) {
+            double t = (double) i / SAMPLE_RATE;
+            // Smooth sinusoidal frequency sweep (~0.91 Hz => 2 full rises/falls in 2.2s)
+            double sweep = 0.5 - 0.5 * Math.cos(2.0 * Math.PI * 0.91 * t);
+            double freq = 650.0 + sweep * 730.0; // 650 Hz -> 1380 Hz -> 650 Hz
+            phase += 2.0 * Math.PI * freq / SAMPLE_RATE;
+            if (phase >= 2.0 * Math.PI) phase -= 2.0 * Math.PI;
+
+            // Rich fundamental + gentle 2nd harmonic for high intelligibility on AUX speakers
+            double wave = 0.84 * Math.sin(phase) + 0.16 * Math.sin(2.0 * phase);
+
+            double env = 1.0;
+            if (i < fadeSamples) {
+                env = i / fadeSamples;
+            } else if (i > totalSamples - fadeSamples) {
+                env = (totalSamples - i) / fadeSamples;
+            }
+
+            short sample = (short) Math.max(-32767, Math.min(32767, Math.round(wave * env * 26000.0)));
+            pcm[i * 2] = (byte) (sample & 0xFF);
+            pcm[i * 2 + 1] = (byte) ((sample >> 8) & 0xFF);
+        }
+        return pcm;
+    }
+
+    /**
+     * Four punchy dual-tone shop-floor alert beeps (880 Hz + 1320 Hz, ~1.35 seconds, 44.1 kHz mono s16le).
+     */
+    private byte[] synthesizeUrgentBuzzerPcm() {
+        int beepOn = (int) (SAMPLE_RATE * 0.22);
+        int beepOff = (int) (SAMPLE_RATE * 0.11);
+        int cycle = beepOn + beepOff;
+        int cycles = 4;
+        int totalSamples = cycle * cycles;
+        byte[] pcm = new byte[totalSamples * 2];
+        double ramp = SAMPLE_RATE * 0.012;
+
+        for (int i = 0; i < totalSamples; i++) {
+            int pos = i % cycle;
+            short sample = 0;
+            if (pos < beepOn) {
+                double t = (double) pos / SAMPLE_RATE;
+                double wave = 0.65 * Math.sin(2.0 * Math.PI * 880.0 * t)
+                        + 0.35 * Math.sin(2.0 * Math.PI * 1320.0 * t);
+                double env = 1.0;
+                if (pos < ramp) env = pos / ramp;
+                else if (pos > beepOn - ramp) env = (beepOn - pos) / ramp;
+                sample = (short) Math.max(-32767, Math.min(32767, Math.round(wave * env * 25500.0)));
+            }
+            pcm[i * 2] = (byte) (sample & 0xFF);
+            pcm[i * 2 + 1] = (byte) ((sample >> 8) & 0xFF);
+        }
+        return pcm;
+    }
+
+    /**
+     * Pleasant two-tone confirmation chime (D5 587.33 Hz -> A5 880 Hz) for NC All-Clear.
+     */
+    private byte[] synthesizeConfirmationChimePcm() {
+        int s1 = (int) (SAMPLE_RATE * 0.18);
+        int gap = (int) (SAMPLE_RATE * 0.035);
+        int s2 = (int) (SAMPLE_RATE * 0.32);
+        int total = s1 + gap + s2;
+        byte[] pcm = new byte[total * 2];
+
+        for (int i = 0; i < total; i++) {
+            double val = 0.0;
+            if (i < s1) {
+                double t = (double) i / SAMPLE_RATE;
+                double env = Math.min(1.0, i / 400.0) * Math.exp(-3.5 * t);
+                val = Math.sin(2.0 * Math.PI * 587.33 * t) * env * 22000.0;
+            } else if (i >= s1 + gap) {
+                int j = i - (s1 + gap);
+                double t = (double) j / SAMPLE_RATE;
+                double env = Math.min(1.0, j / 400.0) * Math.exp(-4.0 * t);
+                val = Math.sin(2.0 * Math.PI * 880.0 * t) * env * 24000.0;
+            }
+            short sample = (short) Math.max(-32767, Math.min(32767, Math.round(val)));
+            pcm[i * 2] = (byte) (sample & 0xFF);
+            pcm[i * 2 + 1] = (byte) ((sample >> 8) & 0xFF);
+        }
+        return pcm;
+    }
+
+    // -------------------------------------------------------------------------
+    // Google TTS -> JAVE2 FFmpeg -> 44.1 kHz 16-bit Signed MONO PCM
+    // -------------------------------------------------------------------------
+    private byte[] synthesizeOrGetCachedMonoPcm(String cleanText) throws Exception {
         String cacheKey = cleanText.toLowerCase(Locale.ROOT);
-        byte[] cached = ttsRawCache.get(cacheKey);
+        byte[] cached = ttsMonoPcmCache.get(cacheKey);
         if (cached != null && cached.length > 0) {
             return cached;
         }
@@ -192,7 +435,6 @@ public class IotService {
         File tempMp3 = null;
         File tempRaw = null;
         try {
-            // 1. Download MP3 from Google TTS
             String encodedText = URLEncoder.encode(cleanText, StandardCharsets.UTF_8);
             String ttsUrl = "https://translate.google.com/translate_tts?ie=UTF-8&q=" + encodedText + "&tl=en&client=tw-ob";
 
@@ -204,14 +446,14 @@ public class IotService {
             tempMp3 = Files.createTempFile("aqs_tts_", ".mp3").toFile();
             Files.write(tempMp3.toPath(), mp3Bytes);
 
-            // 2. Convert MP3 to RAW 44.1kHz 16-bit stereo PCM for ESP32 v15.0 /upload_tts
             tempRaw = Files.createTempFile("aqs_tts_", ".raw").toFile();
 
+            // Convert MP3 -> 44,100 Hz, 16-bit signed LE, 1-channel MONO PCM (exact format for ESP32 UDP 12345!)
             ws.schild.jave.encode.AudioAttributes audio = new ws.schild.jave.encode.AudioAttributes();
             audio.setCodec("pcm_s16le");
-            audio.setBitRate(1411200); // 44100 * 16 * 2
-            audio.setChannels(2);
-            audio.setSamplingRate(44100);
+            audio.setBitRate(705600); // 44100 * 16 * 1 (mono)
+            audio.setChannels(1);
+            audio.setSamplingRate(SAMPLE_RATE);
 
             ws.schild.jave.encode.EncodingAttributes attrs = new ws.schild.jave.encode.EncodingAttributes();
             attrs.setOutputFormat("s16le");
@@ -225,10 +467,10 @@ public class IotService {
                 throw new BusinessException("Audio conversion produced empty PCM stream", "TTS_FAILED");
             }
 
-            if (ttsRawCache.size() >= MAX_TTS_CACHE_SIZE) {
-                ttsRawCache.clear();
+            if (ttsMonoPcmCache.size() >= MAX_TTS_CACHE_SIZE) {
+                ttsMonoPcmCache.clear();
             }
-            ttsRawCache.put(cacheKey, rawBytes);
+            ttsMonoPcmCache.put(cacheKey, rawBytes);
             return rawBytes;
         } finally {
             if (tempMp3 != null && tempMp3.exists()) {
@@ -238,16 +480,6 @@ public class IotService {
                 tempRaw.delete();
             }
         }
-    }
-
-    private void uploadRawPcmToEsp32(String host, byte[] rawBytes) {
-        String uploadUrl = "http://" + host + "/upload_tts";
-        HttpHeaders headers = new HttpHeaders();
-        headers.setContentType(MediaType.APPLICATION_OCTET_STREAM);
-
-        HttpEntity<byte[]> requestEntity = new HttpEntity<>(rawBytes, headers);
-        log.info("Uploading RAW audio to ESP32: {} ({} bytes)", uploadUrl, rawBytes.length);
-        restTemplate.postForObject(uploadUrl, requestEntity, String.class);
     }
 
     private String normalizeHost(String raw) {
@@ -271,6 +503,20 @@ public class IotService {
         return cleaned;
     }
 
+    private String extractUdpHost(String normalizedHost) {
+        int colonIdx = normalizedHost.indexOf(':');
+        return colonIdx > 0 ? normalizedHost.substring(0, colonIdx) : normalizedHost;
+    }
+
+    private int resolveUdpPort(Integer requestedPort) {
+        if (requestedPort != null && requestedPort >= 1 && requestedPort <= 65535) {
+            return requestedPort;
+        }
+        VisionIotSettings s = getOrCreateSettings();
+        Integer saved = s.getUdpPort();
+        return (saved != null && saved >= 1 && saved <= 65535) ? saved : DEFAULT_UDP_PORT;
+    }
+
     // -------------------------------------------------------------------------
     // Persistent IoT Settings (PostgreSQL: vision_iot_settings)
     // -------------------------------------------------------------------------
@@ -288,6 +534,8 @@ public class IotService {
         dto.put("id", s.getId());
         dto.put("enabled", Boolean.TRUE.equals(s.getEnabled()));
         dto.put("deviceIp", s.getDeviceIp());
+        dto.put("udpPort", s.getUdpPort() != null ? s.getUdpPort() : DEFAULT_UDP_PORT);
+        dto.put("volumePercent", s.getVolumePercent() != null ? s.getVolumePercent() : 80);
         dto.put("soundFile", s.getSoundFile());
         dto.put("alarmMode", s.getAlarmMode());
         dto.put("autoTriggerOnNc", Boolean.TRUE.equals(s.getAutoTriggerOnNc()));
@@ -310,6 +558,14 @@ public class IotService {
             if (!rawIp.isEmpty()) {
                 s.setDeviceIp(normalizeHost(rawIp));
             }
+        }
+        if (body.containsKey("udpPort") && body.get("udpPort") != null) {
+            int p = asInt(body.get("udpPort"), DEFAULT_UDP_PORT);
+            s.setUdpPort(Math.max(1, Math.min(65535, p)));
+        }
+        if (body.containsKey("volumePercent") && body.get("volumePercent") != null) {
+            int v = asInt(body.get("volumePercent"), 80);
+            s.setVolumePercent(Math.max(0, Math.min(100, v)));
         }
         if (body.containsKey("soundFile") && body.get("soundFile") != null) {
             String sf = String.valueOf(body.get("soundFile")).trim();
@@ -341,8 +597,22 @@ public class IotService {
         }
 
         settingsRepository.save(s);
-        log.info("Updated Vision IoT settings: enabled={}, ip={}, mode={}, autoNc={}, repeat={}s",
-                s.getEnabled(), s.getDeviceIp(), s.getAlarmMode(), s.getAutoTriggerOnNc(), s.getRepeatIntervalSeconds());
+
+        // Best-effort sync ESP32 volume asynchronously when saved
+        if (s.getDeviceIp() != null && !s.getDeviceIp().isBlank() && s.getVolumePercent() != null) {
+            final String targetIp = s.getDeviceIp();
+            final int vol = s.getVolumePercent();
+            alarmExecutor.submit(() -> {
+                try {
+                    setDeviceVolume(targetIp, vol);
+                } catch (Exception ignored) {
+                }
+            });
+        }
+
+        log.info("Updated Vision IoT settings: enabled={}, ip={}:{}, vol={}%, mode={}, autoNc={}, repeat={}s",
+                s.getEnabled(), s.getDeviceIp(), s.getUdpPort(), s.getVolumePercent(),
+                s.getAlarmMode(), s.getAutoTriggerOnNc(), s.getRepeatIntervalSeconds());
         return getSettingsDto();
     }
 
@@ -353,7 +623,7 @@ public class IotService {
         if (esc == null) return;
         try {
             VisionIotSettings s = getOrCreateSettings();
-            String phrase = buildConciseDefectPhrase(esc, s.getVoiceMessageTemplate());
+            String phrase = buildDefectVoicePhrase(esc, s.getVoiceMessageTemplate());
 
             this.activeNcId = esc.getId();
             this.activeNcCode = esc.getNcCode();
@@ -373,7 +643,6 @@ public class IotService {
                 return;
             }
 
-            // Dispatch Beat #1 immediately on background executor
             scheduleAlarmBeat(s, esc, phrase);
         } catch (Exception e) {
             log.warn("Non-fatal error scheduling IoT alarm for NC {}: {}", esc.getNcCode(), e.getMessage());
@@ -382,7 +651,9 @@ public class IotService {
 
     public void onVisionNcCleared(VisionNcEscalation esc) {
         try {
-            // Confirm whether any other LOCKED NC remains
+            // Immediately stop any active alarm audio packet stream within 12 ms
+            stopCurrentAudio();
+
             Optional<VisionNcEscalation> remaining = escalationRepository.findFirstByStatusOrderByEscalatedAtDesc("LOCKED");
             if (remaining.isPresent()) {
                 VisionNcEscalation next = remaining.get();
@@ -395,22 +666,23 @@ public class IotService {
 
             String clearedCode = esc != null ? esc.getNcCode() : this.activeNcCode;
             clearActiveAlarmState();
-            this.lastAction = "Stopped alarm (NC " + (clearedCode != null ? clearedCode : "") + " closed)";
-            log.info("Vision NC {} cleared -> IoT alarm loop stopped immediately.", clearedCode);
+            this.lastAction = "Stopped alarm immediately (NC " + (clearedCode != null ? clearedCode : "") + " closed)";
+            log.info("Vision NC {} cleared -> IoT UDP alarm loop stopped immediately.", clearedCode);
 
             VisionIotSettings s = getOrCreateSettings();
             if (Boolean.TRUE.equals(s.getEnabled())
                     && Boolean.TRUE.equals(s.getChimeOnNcClear())
                     && s.getDeviceIp() != null && !s.getDeviceIp().isBlank()) {
                 final String targetIp = s.getDeviceIp();
+                final int port = resolveUdpPort(s.getUdpPort());
                 alarmExecutor.submit(() -> {
                     try {
-                        chimeDevice(targetIp);
+                        chimeDevice(targetIp, port);
                         this.lastFiredAt = OffsetDateTime.now();
-                        this.lastAction = "All-clear chime sent (NC " + (clearedCode != null ? clearedCode : "") + " closed)";
+                        this.lastAction = "All-clear chime played (NC " + (clearedCode != null ? clearedCode : "") + " closed)";
                         this.lastError = null;
                     } catch (Exception ex) {
-                        log.debug("All-clear chime failed for {}: {}", targetIp, ex.getMessage());
+                        log.debug("All-clear chime failed for {}:{}: {}", targetIp, port, ex.getMessage());
                     }
                 });
             }
@@ -421,8 +693,7 @@ public class IotService {
 
     /**
      * Background supervisor loop: while ANY Vision NC remains LOCKED (missing hole / missing thread),
-     * continuously repeats the configured ESP32 alarm/voice every `repeatIntervalSeconds` until
-     * Higher Authority closes (`CLEARED`) the NC!
+     * continuously repeats the ESP32 UDP alarm/voice every `repeatIntervalSeconds` until NC closure (`CLEARED`).
      */
     @Scheduled(fixedDelay = 3000)
     public void pollAndRepeatActiveNcAlarm() {
@@ -430,6 +701,7 @@ public class IotService {
             Optional<VisionNcEscalation> lockedOpt = escalationRepository.findFirstByStatusOrderByEscalatedAtDesc("LOCKED");
             if (lockedOpt.isEmpty()) {
                 if (this.activeNcId != null) {
+                    stopCurrentAudio();
                     clearActiveAlarmState();
                 }
                 return;
@@ -437,9 +709,8 @@ public class IotService {
 
             VisionNcEscalation locked = lockedOpt.get();
             VisionIotSettings s = getOrCreateSettings();
-            String phrase = buildConciseDefectPhrase(locked, s.getVoiceMessageTemplate());
+            String phrase = buildDefectVoicePhrase(locked, s.getVoiceMessageTemplate());
 
-            // Sync state (also recovers cleanly if server restarted while an NC was open)
             boolean isNewLock = this.activeNcId == null || !this.activeNcId.equals(locked.getId());
             if (isNewLock) {
                 this.activeNcId = locked.getId();
@@ -480,6 +751,8 @@ public class IotService {
         }
         this.lastDispatchEpochMs = System.currentTimeMillis();
         final String targetIp = s.getDeviceIp();
+        final int targetPort = resolveUdpPort(s.getUdpPort());
+        final int targetVol = s.getVolumePercent() != null ? s.getVolumePercent() : 80;
         final String soundFile = (s.getSoundFile() != null && !s.getSoundFile().isBlank())
                 ? s.getSoundFile() : "emergency.raw";
         final String mode = (s.getAlarmMode() != null && VALID_ALARM_MODES.contains(s.getAlarmMode()))
@@ -489,7 +762,6 @@ public class IotService {
 
         alarmExecutor.submit(() -> {
             try {
-                // Re-check that NC wasn't closed or silenced while queued
                 if (this.activeNcId == null || !this.activeNcId.equals(expectedNcId)) {
                     return;
                 }
@@ -498,14 +770,23 @@ public class IotService {
                 }
 
                 int beat = this.repeatCount.incrementAndGet();
-                dispatchBeatAudio(targetIp, soundFile, mode, phrase, beat, ncCode);
+
+                // Ensure ESP32 speaker volume is set properly on Beat #1 (best-effort HTTP /vol)
+                if (beat == 1) {
+                    try {
+                        setDeviceVolume(targetIp, targetVol);
+                    } catch (Exception ignored) {
+                    }
+                }
+
+                dispatchBeatAudio(targetIp, targetPort, soundFile, mode, phrase, beat, ncCode);
                 this.lastFiredAt = OffsetDateTime.now();
                 this.lastDispatchEpochMs = System.currentTimeMillis();
                 this.lastError = null;
             } catch (Exception ex) {
                 this.lastError = ex.getMessage();
                 this.lastDispatchEpochMs = System.currentTimeMillis();
-                log.warn("IoT NC alarm dispatch failed for {} ({}): {}", ncCode, targetIp, ex.getMessage());
+                log.warn("IoT NC alarm dispatch failed for {} ({}:{}): {}", ncCode, targetIp, targetPort, ex.getMessage());
             } finally {
                 dispatchInFlight.set(false);
             }
@@ -514,6 +795,7 @@ public class IotService {
 
     private void dispatchBeatAudio(
             String targetIp,
+            int targetPort,
             String soundFile,
             String mode,
             String phrase,
@@ -521,33 +803,33 @@ public class IotService {
             String ncCode
     ) {
         if ("SIREN_ONLY".equals(mode)) {
-            triggerDevice(targetIp, soundFile);
-            this.lastAction = "Siren #" + beat + " (" + soundFile + ") for " + ncCode;
+            triggerDevice(targetIp, targetPort, soundFile);
+            this.lastAction = "UDP Siren #" + beat + " (" + soundFile + ") for " + ncCode;
             return;
         }
 
         if ("ALTERNATE_SIREN_VOICE".equals(mode) && (beat % 2 == 1)) {
-            triggerDevice(targetIp, soundFile);
-            this.lastAction = "Siren #" + beat + " (alternate) for " + ncCode;
+            triggerDevice(targetIp, targetPort, soundFile);
+            this.lastAction = "UDP Siren #" + beat + " (alternate) for " + ncCode;
             return;
         }
 
         // VOICE_WITH_FALLBACK or even beat of ALTERNATE_SIREN_VOICE
         try {
-            speakToDevice(targetIp, phrase);
-            this.lastAction = "Voice #" + beat + ": \"" + phrase + "\" (" + ncCode + ")";
-        } catch (Exception ttsOrUploadErr) {
-            log.warn("Voice TTS failed for {} ({}). Falling back to built-in ESP32 siren.", ncCode, ttsOrUploadErr.getMessage());
-            triggerDevice(targetIp, soundFile);
-            this.lastAction = "Siren fallback #" + beat + " (" + soundFile + ") for " + ncCode;
+            speakToDevice(targetIp, targetPort, phrase);
+            this.lastAction = "UDP Voice #" + beat + ": \"" + phrase + "\" (" + ncCode + ")";
+        } catch (Exception ttsErr) {
+            log.warn("Voice TTS failed for {} ({}). Falling back to synthesized UDP siren.", ncCode, ttsErr.getMessage());
+            triggerDevice(targetIp, targetPort, soundFile);
+            this.lastAction = "UDP Siren fallback #" + beat + " (" + soundFile + ") for " + ncCode;
         }
     }
 
     /**
-     * Builds a short <= 2.5s spoken phrase that fits comfortably inside the ESP32 v15.0
-     * 11,025 Hz IMA-ADPCM buffer (31,200 samples ~ 2.65s after pre-pad) without clipping.
+     * Builds a clear spoken announcement for missing thread, missing micro-hole, or combined defects.
+     * With uncompressed 44.1 kHz UDP streaming, full natural sentences play cleanly with zero length cutoff.
      */
-    public String buildConciseDefectPhrase(VisionNcEscalation esc, String template) {
+    public String buildDefectVoicePhrase(VisionNcEscalation esc, String template) {
         String combined = ((esc.getMissingOperationName() != null ? esc.getMissingOperationName() : "") + " " +
                 (esc.getDefectType() != null ? esc.getDefectType() : "") + " " +
                 (esc.getAiClass() != null ? esc.getAiClass() : "")).toLowerCase(Locale.ROOT);
@@ -557,16 +839,16 @@ public class IotService {
 
         String defectLabel;
         if (missingThread && missingHole) {
-            defectLabel = "Missing thread and hole.";
+            defectLabel = "Missing M6 thread and micro hole.";
         } else if (missingThread) {
-            defectLabel = "Missing thread.";
+            defectLabel = "Missing M6 thread.";
         } else if (missingHole) {
-            defectLabel = "Missing hole.";
+            defectLabel = "Missing micro hole.";
         } else {
-            defectLabel = "Quality defect found.";
+            defectLabel = "Quality defect detected.";
         }
 
-        String tmpl = (template == null || template.isBlank()) ? "Alert! {defect}" : template.trim();
+        String tmpl = (template == null || template.isBlank()) ? "Attention! Line stop. {defect}" : template.trim();
         if (tmpl.contains("{defect}")) {
             return tmpl.replace("{defect}", defectLabel);
         }
@@ -574,6 +856,7 @@ public class IotService {
     }
 
     public Map<String, Object> silenceActiveAlarm() {
+        stopCurrentAudio();
         Optional<VisionNcEscalation> lockedOpt = escalationRepository.findFirstByStatusOrderByEscalatedAtDesc("LOCKED");
         if (lockedOpt.isPresent()) {
             this.silencedNcId = lockedOpt.get().getId();
@@ -584,7 +867,7 @@ public class IotService {
 
     public Map<String, Object> resumeActiveAlarm() {
         this.silencedNcId = null;
-        this.lastDispatchEpochMs = 0L; // Trigger immediately on next scheduler tick
+        this.lastDispatchEpochMs = 0L;
         this.lastAction = "Alarm resumed";
         return getRuntimeStatus();
     }
@@ -605,6 +888,8 @@ public class IotService {
         out.put("enabled", Boolean.TRUE.equals(s.getEnabled()));
         out.put("autoTriggerOnNc", Boolean.TRUE.equals(s.getAutoTriggerOnNc()));
         out.put("deviceIp", s.getDeviceIp());
+        out.put("udpPort", s.getUdpPort() != null ? s.getUdpPort() : DEFAULT_UDP_PORT);
+        out.put("volumePercent", s.getVolumePercent() != null ? s.getVolumePercent() : 80);
         out.put("alarmMode", s.getAlarmMode());
         out.put("repeatIntervalSeconds", s.getRepeatIntervalSeconds());
         out.put("hasActiveNc", hasActiveNc);
@@ -614,7 +899,7 @@ public class IotService {
         out.put("activeNcCode", locked != null ? locked.getNcCode() : null);
         out.put("activePartId", locked != null ? (locked.getDataMatrix() != null ? locked.getDataMatrix() : locked.getPartId()) : null);
         out.put("activeDefect", locked != null ? locked.getMissingOperationName() : null);
-        out.put("activeSpokenPhrase", locked != null ? buildConciseDefectPhrase(locked, s.getVoiceMessageTemplate()) : null);
+        out.put("activeSpokenPhrase", locked != null ? buildDefectVoicePhrase(locked, s.getVoiceMessageTemplate()) : null);
         out.put("repeatCount", hasActiveNc ? this.repeatCount.get() : 0);
         out.put("lastFiredAt", this.lastFiredAt);
         out.put("lastAction", this.lastAction);

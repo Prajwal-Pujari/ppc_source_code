@@ -30,34 +30,57 @@ public class IotController {
     @PostMapping("/trigger")
     @PreAuthorize("hasAnyRole('ADMIN','SUPERVISOR')")
     public ResponseEntity<ApiResponse<Void>> triggerIotDevice(@Valid @RequestBody IotTriggerRequest request) {
-        iotService.triggerDevice(request.getIpAddress(), request.getSound());
-        return ResponseEntity.ok(ApiResponse.success(null, "Successfully triggered IoT device at " + request.getIpAddress()));
+        iotService.triggerDevice(request.getIpAddress(), request.getUdpPort(), request.getSound());
+        return ResponseEntity.ok(ApiResponse.success(null, "Streamed alarm to ESP32 at " + request.getIpAddress()));
     }
 
     @PostMapping("/speak")
     @PreAuthorize("hasAnyRole('ADMIN','SUPERVISOR')")
     public ResponseEntity<ApiResponse<Void>> speakToIotDevice(@Valid @RequestBody IotSpeakRequest request) {
-        iotService.speakToDevice(request.getIpAddress(), request.getText());
-        return ResponseEntity.ok(ApiResponse.success(null, "Successfully sent voice message to " + request.getIpAddress()));
+        iotService.speakToDevice(request.getIpAddress(), request.getUdpPort(), request.getText());
+        return ResponseEntity.ok(ApiResponse.success(null, "Streamed voice announcement to ESP32 at " + request.getIpAddress()));
     }
 
     @PostMapping("/chime")
     @PreAuthorize("hasAnyRole('ADMIN','SUPERVISOR')")
-    public ResponseEntity<ApiResponse<Void>> chimeIotDevice(@RequestBody Map<String, String> body) {
-        String ip = body.get("ipAddress");
-        iotService.chimeDevice(ip);
-        return ResponseEntity.ok(ApiResponse.success(null, "Successfully sent confirmation chime to " + ip));
+    public ResponseEntity<ApiResponse<Void>> chimeIotDevice(@RequestBody Map<String, Object> body) {
+        String ip = body.get("ipAddress") != null ? String.valueOf(body.get("ipAddress")) : null;
+        Integer udpPort = body.get("udpPort") instanceof Number n ? n.intValue() : null;
+        iotService.chimeDevice(ip, udpPort);
+        return ResponseEntity.ok(ApiResponse.success(null, "Streamed confirmation chime to ESP32 at " + ip));
+    }
+
+    @PostMapping("/volume")
+    @PreAuthorize("hasAnyRole('ADMIN','SUPERVISOR')")
+    public ResponseEntity<ApiResponse<Map<String, Object>>> setDeviceVolume(@RequestBody Map<String, Object> body) {
+        String ip = body.get("ipAddress") != null
+                ? String.valueOf(body.get("ipAddress"))
+                : iotService.getOrCreateSettings().getDeviceIp();
+        int volume = body.get("volumePercent") instanceof Number n ? n.intValue() : 80;
+        int confirmed = iotService.setDeviceVolume(ip, volume);
+        return ResponseEntity.ok(ApiResponse.success(
+                Map.of("volumePercent", confirmed, "ipAddress", ip),
+                "ESP32 speaker volume set to " + confirmed + "%"
+        ));
+    }
+
+    @PostMapping("/stop")
+    @PreAuthorize("hasAnyRole('ADMIN','SUPERVISOR')")
+    public ResponseEntity<ApiResponse<Void>> stopCurrentAudio() {
+        iotService.stopCurrentAudio();
+        return ResponseEntity.ok(ApiResponse.success(null, "Stopped active audio stream"));
     }
 
     @GetMapping("/ping")
     @PreAuthorize("hasAnyRole('ADMIN','SUPERVISOR')")
     public ResponseEntity<ApiResponse<Map<String, Object>>> pingIotDevice(
-            @RequestParam(required = false) String ipAddress
+            @RequestParam(required = false) String ipAddress,
+            @RequestParam(required = false) Integer udpPort
     ) {
         String targetIp = (ipAddress != null && !ipAddress.isBlank())
                 ? ipAddress
                 : iotService.getOrCreateSettings().getDeviceIp();
-        return ResponseEntity.ok(ApiResponse.success(iotService.pingDevice(targetIp), "Device status checked"));
+        return ResponseEntity.ok(ApiResponse.success(iotService.pingDevice(targetIp, udpPort), "Device status checked"));
     }
 
     @GetMapping("/settings")

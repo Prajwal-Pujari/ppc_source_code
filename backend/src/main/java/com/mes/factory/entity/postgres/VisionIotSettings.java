@@ -39,13 +39,21 @@ public class VisionIotSettings {
     @Builder.Default
     private String deviceIp = "192.168.1.100";
 
+    @Column(name = "udp_port", nullable = false)
+    @Builder.Default
+    private Integer udpPort = 12345;
+
+    @Column(name = "volume_percent", nullable = false)
+    @Builder.Default
+    private Integer volumePercent = 80;
+
     @Column(name = "sound_file", nullable = false, length = 80)
     @Builder.Default
     private String soundFile = "emergency.raw";
 
     /**
-     * VOICE_WITH_FALLBACK: Speaks concise defect voice clip via ESP32 /upload_tts; falls back to siren if offline.
-     * SIREN_ONLY: Triggers ESP32 built-in siren via /trigger (100% offline LAN).
+     * VOICE_WITH_FALLBACK: Speaks NC defect over UDP 12345 (44.1kHz mono PCM); falls back to built-in siren if offline.
+     * SIREN_ONLY: Streams synthesized emergency siren over UDP 12345 (100% offline LAN).
      * ALTERNATE_SIREN_VOICE: Alternates siren on odd beats and spoken defect on even beats.
      */
     @Column(name = "alarm_mode", nullable = false, length = 32)
@@ -62,7 +70,7 @@ public class VisionIotSettings {
 
     @Column(name = "voice_message_template", nullable = false, length = 255)
     @Builder.Default
-    private String voiceMessageTemplate = "Alert! {defect}";
+    private String voiceMessageTemplate = "Attention! Line stop. {defect}";
 
     @Column(name = "chime_on_nc_clear", nullable = false)
     @Builder.Default

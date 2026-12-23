@@ -3,6 +3,7 @@ import AutoVisionInspectionPage from '@/pages/pqc/AutoVisionInspectionPage';
 import VisionInspectionResultsPage from '@/pages/pqc/VisionInspectionResultsPage';
 import VisionModelStudioPage from '@/pages/pqc/VisionModelStudioPage';
 import ShopFloorVisionMonitorPage from '@/pages/pqc/ShopFloorVisionMonitorPage';
+import DispatchVerifyMonitorPage from '@/pages/pqc/DispatchVerifyMonitorPage';
 import VisionIntelligencePage from '@/pages/pqc/VisionIntelligencePage';
 import VisionNfcShiftsPage from '@/pages/pqc/VisionNfcShiftsPage';
 import VisionArchivePage from '@/pages/pqc/VisionArchivePage';
@@ -69,6 +70,7 @@ export default function App() {
               <Route path="/analytics" element={<AnalyticsPage />} />
               <Route path="/pqc/auto-vision-inspection" element={<SidebarAccessGate path="/pqc/auto-vision-inspection"><AutoVisionInspectionPage /></SidebarAccessGate>} />
               <Route path="/pqc/vision-floor" element={<SidebarAccessGate path="/pqc/vision-floor"><ShopFloorVisionMonitorPage /></SidebarAccessGate>} />
+              <Route path="/pqc/dispatch-verify" element={<SidebarAccessGate path="/pqc/dispatch-verify"><DispatchVerifyMonitorPage /></SidebarAccessGate>} />
               <Route path="/pqc/vision-studio" element={<SuperAdminGate><VisionModelStudioPage /></SuperAdminGate>} />
               <Route path="/pqc/vision-intelligence" element={<SidebarAccessGate path="/pqc/vision-intelligence"><VisionIntelligencePage /></SidebarAccessGate>} />
               <Route path="/pqc/vision-results" element={<SidebarAccessGate path="/pqc/vision-results"><VisionInspectionResultsPage /></SidebarAccessGate>} />

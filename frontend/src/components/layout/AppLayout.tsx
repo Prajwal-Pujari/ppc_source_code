@@ -11,7 +11,7 @@ import { startCameraEngine, stopCameraEngine, resetCameraEngine, recordStationRe
 import {
   AlertTriangle,
   BarChart3, FileText, Settings, Bell, Menu, LogOut, RotateCcw, Nfc,
-  Users, CheckCircle, CheckCheck, X, ScanBarcode, Target, Cpu, LayoutGrid, HardDrive, Router
+  Users, CheckCircle, CheckCheck, X, ScanBarcode, Target, Cpu, LayoutGrid, HardDrive, Router, ShieldCheck
 } from 'lucide-react';
 
 const navSections = [
@@ -20,6 +20,7 @@ const navSections = [
     items: [
       { label: 'Auto-Vision Inspect', path: '/pqc/auto-vision-inspection', icon: ScanBarcode, roles: ['ADMIN', 'QUALITY_INSPECTOR', 'SUPERVISOR', 'WORKER'] },
       { label: '24/7 Quad Monitor', path: '/pqc/vision-floor', icon: LayoutGrid, roles: ['ADMIN', 'QUALITY_INSPECTOR', 'SUPERVISOR', 'VIEWER', 'WORKER'] },
+      { label: 'Dispatch Verify', path: '/pqc/dispatch-verify', icon: ShieldCheck, roles: ['ADMIN', 'QUALITY_INSPECTOR', 'SUPERVISOR', 'VIEWER', 'WORKER'] },
       { label: 'AI Model Studio', path: '/pqc/vision-studio', icon: Cpu, roles: ['ADMIN', 'QUALITY_INSPECTOR'] },
       { label: 'Vision Results', path: '/pqc/vision-results', icon: Target, roles: ['ADMIN', 'QUALITY_INSPECTOR', 'SUPERVISOR'] },
       { label: 'NC Records', path: '/nc-records', icon: AlertTriangle, roles: ['ADMIN', 'SUPERVISOR', 'QUALITY_INSPECTOR'] },
@@ -161,7 +162,7 @@ export default function AppLayout() {
   // - Same card tapped again -> ends shift, STOPS camera, redirects to /login
   // - Different operator card tapped -> auto-closes previous shift & seamlessly hands over to new operator
   useEffect(() => {
-    if (!isShopFloorOperator) return;
+    if (!isShopFloorOperator || location.pathname.startsWith('/pqc/dispatch-verify')) return;
 
     const onKeyDown = (e: KeyboardEvent) => {
       // Do not intercept if user is typing inside an explicit modal input (e.g., NC clearance remarks/PIN)
@@ -238,7 +239,7 @@ export default function AppLayout() {
 
     window.addEventListener('keydown', onKeyDown, true);
     return () => window.removeEventListener('keydown', onKeyDown, true);
-  }, [isShopFloorOperator, clearAuth, setAuth, addNotification]);
+  }, [isShopFloorOperator, location.pathname, clearAuth, setAuth, addNotification]);
 
   return (
     <div style={{ display: 'flex', height: '100vh', overflow: 'hidden', background: 'var(--bone-white)' }}>
@@ -254,15 +255,23 @@ export default function AppLayout() {
         style={{
           width: sidebarOpen ? 'var(--sidebar-width)' : '0px',
           minWidth: sidebarOpen ? 'var(--sidebar-width)' : '0px',
+          flexShrink: 0,
           background: 'var(--warm-white)',
           height: '100vh',
-          display: 'flex',
-          flexDirection: 'column',
           overflow: 'hidden',
-          transition: 'all 0.3s ease',
+          transition: 'width 0.24s ease, min-width 0.24s ease',
           borderRight: sidebarOpen ? '1px solid var(--silk)' : 'none',
         }}
       >
+        <div
+          style={{
+            width: 'var(--sidebar-width)',
+            minWidth: 'var(--sidebar-width)',
+            height: '100%',
+            display: 'flex',
+            flexDirection: 'column',
+          }}
+        >
         {/* Logo */}
         <div style={{ padding: '20px 20px 16px', borderBottom: '1px solid var(--silk)' }}>
           <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
@@ -377,10 +386,11 @@ export default function AppLayout() {
             )}
           </div>
         </div>
+        </div>
       </aside>
 
       {/* Main Content */}
-      <div style={{ flex: 1, display: 'flex', flexDirection: 'column', overflow: 'hidden' }}>
+      <div style={{ flex: 1, minWidth: 0, display: 'flex', flexDirection: 'column', overflow: 'hidden' }}>
         {/* Header */}
         <header className="no-print" style={{
           height: 'var(--header-height)', minHeight: 'var(--header-height)',
@@ -388,54 +398,21 @@ export default function AppLayout() {
           borderBottom: '1px solid rgba(212, 204, 191, 0.3)',
           display: 'flex', alignItems: 'center', justifyContent: 'space-between',
           padding: '0 24px',
+          gap: 12,
         }}>
-          <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
-            {shiftToast && (
-              <span style={{
-                padding: '6px 12px', borderRadius: 8,
-                background: 'rgba(30, 111, 78, 0.1)', border: '1px solid rgba(30, 111, 78, 0.25)',
-                color: '#1E6F4E', fontSize: 12, fontWeight: 500,
-              }}>
-                {shiftToast}
-              </span>
-            )}
-            {(isShopFloorOperator || isOnVisionStation) && (
-              <button
-                type="button"
-                onClick={handleResetStation}
-                disabled={resettingStation}
-                className="btn btn-secondary"
-                style={{
-                  display: 'inline-flex', alignItems: 'center', gap: 6,
-                  padding: '6px 12px', fontSize: 12, minHeight: 32,
-                }}
-                title="Reset camera & inspection cycle without ending active shift"
-              >
-                <RotateCcw size={13} />
-                {resettingStation ? 'Resetting...' : 'Reset Camera'}
-              </button>
-            )}
-            {isShopFloorOperator && (
-              <span style={{
-                display: 'inline-flex', alignItems: 'center', gap: 5,
-                padding: '5px 10px', borderRadius: 8,
-                background: 'rgba(180, 118, 68, 0.08)', border: '1px solid rgba(180, 118, 68, 0.2)',
-                color: 'var(--copper-bronze)', fontSize: 11, fontWeight: 600,
-              }}>
-                <Nfc size={13} /> Tap RFID to End Shift
-              </span>
-            )}
+          <div style={{ display: 'flex', alignItems: 'center', gap: 12, minWidth: 0 }}>
             <button
               onClick={toggleSidebar}
-              style={{ background: 'none', border: 'none', cursor: 'pointer', color: 'var(--ash)', padding: 4 }}
+              style={{ background: 'none', border: 'none', cursor: 'pointer', color: 'var(--ash)', padding: 4, display: 'inline-flex', alignItems: 'center', justifyContent: 'center', flexShrink: 0 }}
+              title={sidebarOpen ? 'Collapse sidebar' : 'Expand sidebar'}
             >
               <Menu size={20} />
             </button>
-            <h1 style={{ fontSize: 18, fontWeight: 500, letterSpacing: '-0.01em', color: 'var(--charcoal)' }}>
+            <h1 style={{ fontSize: 18, fontWeight: 500, letterSpacing: '-0.01em', color: 'var(--charcoal)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
               {currentPageTitle}
             </h1>
           </div>
-          <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 12, flexShrink: 0 }}>
             {shiftToast && (
               <span style={{
                 padding: '6px 12px', borderRadius: 8,

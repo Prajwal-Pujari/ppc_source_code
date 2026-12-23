@@ -453,6 +453,74 @@ export const submitVisionResult = (payload: {
 export const getPartHistory = (dataMatrix: string) =>
   api.get<PartHistoryResponse>(`/vision/parts/${encodeURIComponent(dataMatrix)}/history`).then((r) => r.data);
 
+export type DispatchVerdict =
+  | 'APPROVED'
+  | 'REJECTED_NC_LOCKED'
+  | 'REJECTED_DISPOSITION'
+  | 'REWORK_PENDING_REINSPECTION'
+  | 'NOT_INSPECTED';
+
+export interface DispatchScanLogRecord {
+  id: string;
+  dataMatrix: string;
+  verdict: DispatchVerdict;
+  summaryMessage?: string | null;
+  inspectionResultId?: string | null;
+  ncCode?: string | null;
+  ncStatus?: string | null;
+  ncDisposition?: string | null;
+  scannedByUserId?: string | null;
+  scannedByName?: string | null;
+  stationName: string;
+  scannedAt: string;
+}
+
+export interface DispatchVerifyResponse {
+  dataMatrix: string;
+  verdict: DispatchVerdict;
+  tone: 'GREEN' | 'RED' | 'AMBER';
+  clearedForDispatch: boolean;
+  headline: string;
+  subheadline: string;
+  actionGuidance: string;
+  verifiedAt: string;
+  totalInspectionScans: number;
+  hasPriorNc: boolean;
+  wasReworkedAndPassed: boolean;
+  latestResult: VisionInspectionRecord | null;
+  checkpoints: VisionCheckpointRecord[];
+  latestNc: VisionNcEscalation | null;
+  priorNcs: VisionNcEscalation[];
+  priorDispatchCount: number;
+  previouslyDispatchedAt?: string | null;
+  previouslyDispatchedBy?: string | null;
+  dispatchScanLog?: DispatchScanLogRecord | null;
+}
+
+export interface DispatchGateSummaryResponse {
+  totalToday: number;
+  clearedToday: number;
+  blockedToday: number;
+  unscannedToday: number;
+  currentShift: string;
+  recentScans: DispatchScanLogRecord[];
+}
+
+export const verifyPartForDispatch = (
+  dataMatrix: string,
+  options?: { stationName?: string; recordScan?: boolean }
+) =>
+  api
+    .post<DispatchVerifyResponse>('/vision/dispatch/verify', {
+      dataMatrix,
+      stationName: options?.stationName || 'DISPATCH-1',
+      recordScan: options?.recordScan !== false,
+    })
+    .then((r) => r.data);
+
+export const getDispatchGateSummary = () =>
+  api.get<DispatchGateSummaryResponse>('/vision/dispatch/summary').then((r) => r.data);
+
 export const getActiveNcLock = (station = 'STATION-1') =>
   api.get<{ activeLock: VisionNcEscalation | null }>('/vision/nc/active-lock', { params: { station } }).then((r) => r.data);
 

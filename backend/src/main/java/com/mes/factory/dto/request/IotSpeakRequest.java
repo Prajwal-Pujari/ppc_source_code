@@ -8,6 +8,8 @@ public class IotSpeakRequest {
     @NotBlank(message = "IP Address is required")
     private String ipAddress;
 
+    private Integer udpPort;
+
     @NotBlank(message = "Text is required")
     private String text;
 }

@@ -117,6 +117,26 @@ public class VisionController {
     }
 
     // -------------------------------------------------------------------------
+    // Pre-Dispatch Gate Verification & Audit Summary
+    // -------------------------------------------------------------------------
+    @PostMapping("/dispatch/verify")
+    public ResponseEntity<?> verifyPartForDispatch(@RequestBody Map<String, Object> body) {
+        try {
+            String dm = body.get("dataMatrix") != null ? String.valueOf(body.get("dataMatrix")) : null;
+            String station = body.get("stationName") != null ? String.valueOf(body.get("stationName")) : "DISPATCH-1";
+            boolean recordScan = body.get("recordScan") == null || Boolean.parseBoolean(String.valueOf(body.get("recordScan")));
+            return ResponseEntity.ok(visionService.verifyPartForDispatch(dm, station, recordScan));
+        } catch (IllegalArgumentException ex) {
+            return ResponseEntity.badRequest().body(Collections.singletonMap("error", ex.getMessage()));
+        }
+    }
+
+    @GetMapping("/dispatch/summary")
+    public ResponseEntity<Map<String, Object>> getDispatchGateSummary() {
+        return ResponseEntity.ok(visionService.getDispatchGateSummary());
+    }
+
+    // -------------------------------------------------------------------------
     // Hard NC Line-Stop Escalations & Higher-Authority Clearance
     // -------------------------------------------------------------------------
     @GetMapping("/nc/active-lock")

@@ -35,6 +35,7 @@ public class VisionService {
     private final VisionNfcShiftSessionRepository shiftSessionRepository;
     private final VisionNcEscalationRepository escalationRepository;
     private final VisionShiftRepository visionShiftRepository;
+    private final VisionDispatchScanRepository dispatchScanRepository;
     private final UserRepository userRepository;
     private final FactoryRepository factoryRepository;
     private final MesEventPublisher eventPublisher;
@@ -49,6 +50,7 @@ public class VisionService {
             VisionNfcShiftSessionRepository shiftSessionRepository,
             VisionNcEscalationRepository escalationRepository,
             VisionShiftRepository visionShiftRepository,
+            VisionDispatchScanRepository dispatchScanRepository,
             UserRepository userRepository,
             FactoryRepository factoryRepository,
             MesEventPublisher eventPublisher,
@@ -62,6 +64,7 @@ public class VisionService {
         this.shiftSessionRepository = shiftSessionRepository;
         this.escalationRepository = escalationRepository;
         this.visionShiftRepository = visionShiftRepository;
+        this.dispatchScanRepository = dispatchScanRepository;
         this.userRepository = userRepository;
         this.factoryRepository = factoryRepository;
         this.eventPublisher = eventPublisher;
@@ -963,6 +966,156 @@ public class VisionService {
             ).collect(Collectors.toList());
         }
         return list;
+    }
+
+    // -------------------------------------------------------------------------
+    // Pre-Dispatch Gate 2D Data Matrix Verification & Audit Log
+    // -------------------------------------------------------------------------
+    @Transactional
+    public Map<String, Object> verifyPartForDispatch(String rawDataMatrix, String stationName, boolean recordScan) {
+        String dm = rawDataMatrix == null ? "" : rawDataMatrix.trim();
+        if (dm.isEmpty()) {
+            throw new IllegalArgumentException("2D Data Matrix serial is required.");
+        }
+        String station = (stationName == null || stationName.isBlank()) ? "DISPATCH-1" : stationName.trim();
+
+        List<VisionInspectionResult> results = resultRepository.findByDataMatrixIgnoreCaseOrderByCreatedAtDesc(dm);
+        List<VisionNcEscalation> ncs = escalationRepository.findByDataMatrixIgnoreCaseOrderByEscalatedAtDesc(dm);
+        List<VisionDispatchScan> priorDispatchScans = dispatchScanRepository.findByDataMatrixIgnoreCaseOrderByScannedAtDesc(dm);
+
+        VisionInspectionResult latestResult = results.isEmpty() ? null : results.get(0);
+        VisionNcEscalation latestNc = ncs.isEmpty() ? null : ncs.get(0);
+        VisionNcEscalation lockedNc = ncs.stream()
+                .filter(n -> "LOCKED".equalsIgnoreCase(n.getStatus()))
+                .findFirst()
+                .orElse(null);
+
+        String verdict;
+        String tone; // GREEN | RED | AMBER
+        boolean clearedForDispatch;
+        String headline;
+        String subheadline;
+        String actionGuidance;
+
+        if (lockedNc != null) {
+            verdict = "REJECTED_NC_LOCKED";
+            tone = "RED";
+            clearedForDispatch = false;
+            headline = "DO NOT DISPATCH — ACTIVE NC LOCK";
+            subheadline = lockedNc.getNcCode() + " is currently LOCKED (" + lockedNc.getMissingOperationName() + ").";
+            actionGuidance = "Hold part immediately and notify Quality Supervisor. Open NC has not been cleared.";
+        } else if (latestResult == null && latestNc == null) {
+            verdict = "NOT_INSPECTED";
+            tone = "AMBER";
+            clearedForDispatch = false;
+            headline = "NOT YET INSPECTED";
+            subheadline = "No AI optical inspection record exists for part " + dm + ".";
+            actionGuidance = "Do NOT dispatch. Route this part to the 4-Camera AI Inspection Station first.";
+        } else if (latestResult != null && "PASS".equalsIgnoreCase(latestResult.getOverallResult())) {
+            verdict = "APPROVED";
+            tone = "GREEN";
+            clearedForDispatch = true;
+            headline = "CLEARED FOR DISPATCH";
+            boolean wasReworked = !ncs.isEmpty();
+            subheadline = wasReworked
+                    ? "All inspection sections verified PASS after rework re-inspection (Prior NC: " + ncs.get(0).getNcCode() + ")."
+                    : "All optical inspection checkpoints verified PASS with zero defects.";
+            actionGuidance = "Part is certified OK. Proceed with packing and dispatch.";
+        } else if (latestNc != null
+                && "CLEARED".equalsIgnoreCase(latestNc.getStatus())
+                && "REWORK".equalsIgnoreCase(latestNc.getDisposition())) {
+            verdict = "REWORK_PENDING_REINSPECTION";
+            tone = "RED";
+            clearedForDispatch = false;
+            headline = "STOP — REWORK NOT RE-INSPECTED";
+            subheadline = latestNc.getNcCode() + " was closed as REWORK by "
+                    + (latestNc.getClearedByName() != null ? latestNc.getClearedByName() : "Supervisor")
+                    + ", but part has not passed re-inspection yet.";
+            actionGuidance = "Return part to the AI Vision Station for mandatory post-rework re-inspection.";
+        } else {
+            verdict = "REJECTED_DISPOSITION";
+            tone = "RED";
+            clearedForDispatch = false;
+            String disp = (latestNc != null && latestNc.getDisposition() != null && !latestNc.getDisposition().isBlank())
+                    ? latestNc.getDisposition().toUpperCase()
+                    : "REJECTED";
+            headline = "REJECTED (" + disp + ") — DO NOT DISPATCH";
+            subheadline = latestNc != null
+                    ? (latestNc.getNcCode() + " failed " + latestNc.getMissingOperationName() + " — Disposition: " + disp + ".")
+                    : "Latest optical inspection failed (" + (latestResult != null ? latestResult.getDefectsFound() : 1) + " defect(s)).";
+            actionGuidance = "Segregate immediately into Quarantine / Red Bin. Part is NOT authorized for dispatch.";
+        }
+
+        // Previous approved dispatch check info (helps spot accidental double-boxing without false-alarming red)
+        VisionDispatchScan previousApprovedDispatch = priorDispatchScans.stream()
+                .filter(s -> "APPROVED".equalsIgnoreCase(s.getVerdict()))
+                .findFirst()
+                .orElse(null);
+
+        VisionDispatchScan savedLog = null;
+        if (recordScan) {
+            CustomUserDetails currentUser = getCurrentAuthenticatedUser();
+            savedLog = dispatchScanRepository.save(VisionDispatchScan.builder()
+                    .dataMatrix(dm)
+                    .verdict(verdict)
+                    .summaryMessage(subheadline)
+                    .inspectionResultId(latestResult != null ? latestResult.getId() : null)
+                    .ncCode(lockedNc != null ? lockedNc.getNcCode() : (latestNc != null ? latestNc.getNcCode() : null))
+                    .ncStatus(lockedNc != null ? lockedNc.getStatus() : (latestNc != null ? latestNc.getStatus() : null))
+                    .ncDisposition(latestNc != null ? latestNc.getDisposition() : null)
+                    .scannedByUserId(currentUser != null ? currentUser.getUserId() : null)
+                    .scannedByName(currentUser != null ? currentUser.getFullName() : "Dispatch Operator")
+                    .stationName(station)
+                    .build());
+        }
+
+        Map<String, Object> out = new LinkedHashMap<>();
+        out.put("dataMatrix", dm);
+        out.put("verdict", verdict);
+        out.put("tone", tone);
+        out.put("clearedForDispatch", clearedForDispatch);
+        out.put("headline", headline);
+        out.put("subheadline", subheadline);
+        out.put("actionGuidance", actionGuidance);
+        out.put("verifiedAt", OffsetDateTime.now());
+        out.put("totalInspectionScans", results.size());
+        out.put("hasPriorNc", !ncs.isEmpty());
+        out.put("wasReworkedAndPassed", clearedForDispatch && !ncs.isEmpty());
+        out.put("latestResult", latestResult);
+        out.put("checkpoints", latestResult != null && latestResult.getCheckpoints() != null
+                ? latestResult.getCheckpoints()
+                : Collections.emptyList());
+        out.put("latestNc", lockedNc != null ? lockedNc : latestNc);
+        out.put("priorNcs", ncs);
+        out.put("priorDispatchCount", priorDispatchScans.size());
+        out.put("previouslyDispatchedAt", previousApprovedDispatch != null ? previousApprovedDispatch.getScannedAt() : null);
+        out.put("previouslyDispatchedBy", previousApprovedDispatch != null ? previousApprovedDispatch.getScannedByName() : null);
+        out.put("dispatchScanLog", savedLog);
+        return out;
+    }
+
+    public Map<String, Object> getDispatchGateSummary() {
+        ZonedDateTime startOfTodayIst = ZonedDateTime.now(IST).toLocalDate().atStartOfDay(IST);
+        List<VisionDispatchScan> todayScans = dispatchScanRepository
+                .findByScannedAtAfterOrderByScannedAtDesc(startOfTodayIst.toOffsetDateTime());
+        List<VisionDispatchScan> recentScans = dispatchScanRepository.findTop30ByOrderByScannedAtDesc();
+
+        long clearedToday = todayScans.stream()
+                .filter(s -> "APPROVED".equalsIgnoreCase(s.getVerdict()))
+                .count();
+        long unscannedToday = todayScans.stream()
+                .filter(s -> "NOT_INSPECTED".equalsIgnoreCase(s.getVerdict()))
+                .count();
+        long blockedToday = todayScans.size() - clearedToday - unscannedToday;
+
+        Map<String, Object> out = new LinkedHashMap<>();
+        out.put("totalToday", todayScans.size());
+        out.put("clearedToday", clearedToday);
+        out.put("blockedToday", blockedToday);
+        out.put("unscannedToday", unscannedToday);
+        out.put("currentShift", detectCurrentShift());
+        out.put("recentScans", recentScans);
+        return out;
     }
 
     public Map<String, Object> getSummary(String stationName) {

@@ -442,6 +442,23 @@ tbody tr:hover {
   .quad-unlock-form {
     grid-template-columns: 1fr !important;
   }
+  .iot-split-row {
+    grid-template-columns: 1fr !important;
+  }
+  .dispatch-main-layout {
+    flex-direction: column !important;
+    overflow-y: auto !important;
+  }
+  .dispatch-cp-grid {
+    grid-template-columns: 1fr !important;
+  }
+  .dispatch-sidebar {
+    width: 100% !important;
+    min-width: 0 !important;
+    border-left: none !important;
+    border-top: 1px solid rgba(255, 255, 255, 0.08) !important;
+    max-height: 360px !important;
+  }
 }
 
 /* Print Styles */

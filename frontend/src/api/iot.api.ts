@@ -7,6 +7,8 @@ export interface IotSettings {
   id?: string;
   enabled: boolean;
   deviceIp: string;
+  udpPort: number;
+  volumePercent: number;
   soundFile: string;
   alarmMode: IotAlarmMode;
   autoTriggerOnNc: boolean;
@@ -21,8 +23,10 @@ export interface IotPingStatus {
   host?: string;
   status?: string;
   ip?: string;
-  bluetoothConnected?: boolean;
-  freeHeap?: number;
+  udpPort?: number;
+  mode?: string;
+  outputPin?: string;
+  volumePercent?: number;
   error?: string;
 }
 
@@ -30,6 +34,8 @@ export interface IotRuntimeStatus {
   enabled: boolean;
   autoTriggerOnNc: boolean;
   deviceIp: string;
+  udpPort: number;
+  volumePercent: number;
   alarmMode: IotAlarmMode;
   repeatIntervalSeconds: number;
   hasActiveNc: boolean;
@@ -46,24 +52,40 @@ export interface IotRuntimeStatus {
   lastError?: string | null;
 }
 
-export const triggerIotDevice = async (ipAddress: string, sound?: string) => {
-  const res = await api.post<ApiResponse<void>>('/iot/trigger', { ipAddress, sound });
+export const triggerIotDevice = async (ipAddress: string, sound?: string, udpPort?: number) => {
+  const res = await api.post<ApiResponse<void>>('/iot/trigger', { ipAddress, sound, udpPort });
   return res.data;
 };
 
-export const speakToIotDevice = async (ipAddress: string, text: string) => {
-  const res = await api.post<ApiResponse<void>>('/iot/speak', { ipAddress, text });
+export const speakToIotDevice = async (ipAddress: string, text: string, udpPort?: number) => {
+  const res = await api.post<ApiResponse<void>>('/iot/speak', { ipAddress, text, udpPort });
   return res.data;
 };
 
-export const chimeIotDevice = async (ipAddress: string) => {
-  const res = await api.post<ApiResponse<void>>('/iot/chime', { ipAddress });
+export const chimeIotDevice = async (ipAddress: string, udpPort?: number) => {
+  const res = await api.post<ApiResponse<void>>('/iot/chime', { ipAddress, udpPort });
   return res.data;
 };
 
-export const pingIotDevice = async (ipAddress?: string) => {
+export const setIotDeviceVolume = async (ipAddress: string, volumePercent: number) => {
+  const res = await api.post<ApiResponse<{ volumePercent: number; ipAddress: string }>>('/iot/volume', {
+    ipAddress,
+    volumePercent,
+  });
+  return res.data;
+};
+
+export const stopIotAudio = async () => {
+  const res = await api.post<ApiResponse<void>>('/iot/stop');
+  return res.data;
+};
+
+export const pingIotDevice = async (ipAddress?: string, udpPort?: number) => {
   const res = await api.get<ApiResponse<IotPingStatus>>('/iot/ping', {
-    params: ipAddress ? { ipAddress } : undefined,
+    params: {
+      ...(ipAddress ? { ipAddress } : {}),
+      ...(udpPort ? { udpPort } : {}),
+    },
   });
   return res.data;
 };

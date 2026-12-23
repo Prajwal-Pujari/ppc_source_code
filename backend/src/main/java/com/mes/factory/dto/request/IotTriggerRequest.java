@@ -8,5 +8,7 @@ public class IotTriggerRequest {
     @NotBlank(message = "IP Address is required")
     private String ipAddress;
 
+    private Integer udpPort;
+
     private String sound;
 }

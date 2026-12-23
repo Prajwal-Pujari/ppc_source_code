@@ -14,13 +14,16 @@ import {
   CheckCircle2,
   AlertTriangle,
   Radio,
-  Bluetooth,
   ShieldAlert,
+  Square,
+  Sliders,
 } from 'lucide-react';
 import {
   triggerIotDevice,
   speakToIotDevice,
   chimeIotDevice,
+  setIotDeviceVolume,
+  stopIotAudio,
   pingIotDevice,
   getIotSettings,
   saveIotSettings,
@@ -36,18 +39,20 @@ import { useUiStore } from '@/store/uiStore';
 export default function PqcIotPage() {
   const setPageTitle = useUiStore((s) => s.setPageTitle);
 
-  // Persisted IoT Settings (saved in PostgreSQL vision_iot_settings)
+  // Persisted IoT Settings (PostgreSQL vision_iot_settings)
   const [enabled, setEnabled] = useState(false);
   const [ipAddress, setIpAddress] = useState('192.168.1.100');
+  const [udpPort, setUdpPort] = useState(12345);
+  const [volumePercent, setVolumePercent] = useState(80);
   const [sound, setSound] = useState('emergency.raw');
   const [alarmMode, setAlarmMode] = useState<IotAlarmMode>('VOICE_WITH_FALLBACK');
   const [autoTriggerOnNc, setAutoTriggerOnNc] = useState(true);
   const [repeatIntervalSeconds, setRepeatIntervalSeconds] = useState(10);
-  const [voiceMessageTemplate, setVoiceMessageTemplate] = useState('Alert! {defect}');
+  const [voiceMessageTemplate, setVoiceMessageTemplate] = useState('Attention! Line stop. {defect}');
   const [chimeOnNcClear, setChimeOnNcClear] = useState(true);
 
-  // Manual test controls (exact parity with aqs-automation IoT console)
-  const [textMessage, setTextMessage] = useState('Alert! Missing thread detected.');
+  // Manual test controls
+  const [textMessage, setTextMessage] = useState('Attention! Line stop. Missing M6 thread detected.');
   const [manualRepeatEnabled, setManualRepeatEnabled] = useState(false);
   const [manualRepeatSeconds, setManualRepeatSeconds] = useState(10);
   const [currentPlayingSound, setCurrentPlayingSound] = useState<string | null>(null);
@@ -59,6 +64,7 @@ export default function PqcIotPage() {
   const [isSpeaking, setIsSpeaking] = useState(false);
   const [isChiming, setIsChiming] = useState(false);
   const [isPinging, setIsPinging] = useState(false);
+  const [isSettingVolume, setIsSettingVolume] = useState(false);
   const [isTogglingSilence, setIsTogglingSilence] = useState(false);
   const [lastTriggerTime, setLastTriggerTime] = useState<string | null>(null);
 
@@ -91,11 +97,13 @@ export default function PqcIotPage() {
         const d = settingsRes.data;
         setEnabled(Boolean(d.enabled));
         setIpAddress(d.deviceIp || '192.168.1.100');
+        setUdpPort(d.udpPort || 12345);
+        setVolumePercent(d.volumePercent ?? 80);
         setSound(d.soundFile || 'emergency.raw');
         setAlarmMode(d.alarmMode || 'VOICE_WITH_FALLBACK');
         setAutoTriggerOnNc(d.autoTriggerOnNc !== false);
         setRepeatIntervalSeconds(d.repeatIntervalSeconds || 10);
-        setVoiceMessageTemplate(d.voiceMessageTemplate || 'Alert! {defect}');
+        setVoiceMessageTemplate(d.voiceMessageTemplate || 'Attention! Line stop. {defect}');
         setChimeOnNcClear(d.chimeOnNcClear !== false);
       }
       if (statusRes.success && statusRes.data) {
@@ -127,16 +135,16 @@ export default function PqcIotPage() {
     return () => clearInterval(timer);
   }, []);
 
-  // Optional browser-side test repeat loop (kept from aqs-automation for manual speaker testing)
+  // Optional browser-side test repeat loop
   useEffect(() => {
     let interval: ReturnType<typeof setInterval> | undefined;
     if (manualRepeatEnabled && currentPlayingSound && manualRepeatSeconds >= 5) {
       interval = setInterval(async () => {
         try {
           if (currentPlayingSound === 'tts.raw') {
-            await speakToIotDevice(ipAddress, textMessage);
+            await speakToIotDevice(ipAddress, textMessage, udpPort);
           } else {
-            await triggerIotDevice(ipAddress, currentPlayingSound);
+            await triggerIotDevice(ipAddress, currentPlayingSound, udpPort);
           }
           setLastTriggerTime(new Date().toLocaleTimeString() + ' (Manual Repeat)');
         } catch {
@@ -147,11 +155,11 @@ export default function PqcIotPage() {
     return () => {
       if (interval) clearInterval(interval);
     };
-  }, [manualRepeatEnabled, manualRepeatSeconds, currentPlayingSound, ipAddress, textMessage]);
+  }, [manualRepeatEnabled, manualRepeatSeconds, currentPlayingSound, ipAddress, udpPort, textMessage]);
 
   const handleSaveSettings = async () => {
     if (!ipAddress.trim()) {
-      showNotice('error', 'Please enter an ESP32 IP address or hostname.');
+      showNotice('error', 'Please enter an ESP32 IP address.');
       return;
     }
     setIsSaving(true);
@@ -159,15 +167,19 @@ export default function PqcIotPage() {
       const res = await saveIotSettings({
         enabled,
         deviceIp: ipAddress.trim(),
+        udpPort: Math.max(1, Math.min(65535, Number(udpPort) || 12345)),
+        volumePercent: Math.max(0, Math.min(100, Number(volumePercent) || 80)),
         soundFile: sound,
         alarmMode,
         autoTriggerOnNc,
         repeatIntervalSeconds: Math.max(5, Math.min(300, Number(repeatIntervalSeconds) || 10)),
-        voiceMessageTemplate: voiceMessageTemplate.trim() || 'Alert! {defect}',
+        voiceMessageTemplate: voiceMessageTemplate.trim() || 'Attention! Line stop. {defect}',
         chimeOnNcClear,
       });
       if (res.success && res.data) {
         setIpAddress(res.data.deviceIp);
+        setUdpPort(res.data.udpPort);
+        setVolumePercent(res.data.volumePercent);
         setRepeatIntervalSeconds(res.data.repeatIntervalSeconds);
       }
       const statusRes = await getIotRuntimeStatus();
@@ -177,7 +189,7 @@ export default function PqcIotPage() {
       showNotice(
         'success',
         enabled && autoTriggerOnNc
-          ? 'IoT NC alarm settings saved & ARMED. Server will ring the ESP32 until NC closure.'
+          ? 'IoT NC alarm settings saved & ARMED. Server will stream alerts to ESP32 until NC closure.'
           : 'IoT device settings saved.'
       );
     } catch (err: any) {
@@ -194,15 +206,18 @@ export default function PqcIotPage() {
     }
     setIsPinging(true);
     try {
-      const res = await pingIotDevice(ipAddress.trim());
+      const res = await pingIotDevice(ipAddress.trim(), udpPort);
       if (res.success && res.data) {
         setPingStatus(res.data);
         if (res.data.online) {
+          if (typeof res.data.volumePercent === 'number') {
+            setVolumePercent(res.data.volumePercent);
+          }
           showNotice(
             'success',
-            `ESP32 reachable at ${res.data.host || ipAddress.trim()} · Bluetooth Speaker: ${
-              res.data.bluetoothConnected ? 'CONNECTED' : 'SEARCHING'
-            }`
+            `ESP32 Wi-Fi DAC online at ${res.data.host || ipAddress.trim()} · UDP ${res.data.udpPort || udpPort} · Volume ${
+              res.data.volumePercent ?? volumePercent
+            }%`
           );
         } else {
           showNotice('error', res.data.error || `ESP32 at ${ipAddress.trim()} did not respond.`);
@@ -216,6 +231,23 @@ export default function PqcIotPage() {
     }
   };
 
+  const handleApplyLiveVolume = async (nextVol: number) => {
+    setVolumePercent(nextVol);
+    if (!ipAddress.trim()) return;
+    setIsSettingVolume(true);
+    try {
+      const res = await setIotDeviceVolume(ipAddress.trim(), nextVol);
+      if (res.success && res.data) {
+        setVolumePercent(res.data.volumePercent);
+        setPingStatus((prev) => (prev ? { ...prev, volumePercent: res.data.volumePercent } : prev));
+      }
+    } catch {
+      // ignore if ESP32 temporarily offline while dragging
+    } finally {
+      setIsSettingVolume(false);
+    }
+  };
+
   const handleTrigger = async () => {
     if (!ipAddress.trim()) {
       showNotice('error', 'Please enter an IP address');
@@ -223,12 +255,12 @@ export default function PqcIotPage() {
     }
     setIsTriggering(true);
     try {
-      await triggerIotDevice(ipAddress.trim(), sound);
+      await triggerIotDevice(ipAddress.trim(), sound, udpPort);
       setCurrentPlayingSound(sound);
       setLastTriggerTime(new Date().toLocaleTimeString());
-      showNotice('success', 'Alarm trigger sent to ESP32 speaker.');
+      showNotice('success', `Alarm streamed over UDP ${udpPort} to ESP32 speaker.`);
     } catch (err: any) {
-      showNotice('error', err?.response?.data?.message || 'Failed to trigger device');
+      showNotice('error', err?.response?.data?.message || 'Failed to stream alarm to ESP32');
     } finally {
       setIsTriggering(false);
     }
@@ -241,9 +273,9 @@ export default function PqcIotPage() {
     }
     setIsChiming(true);
     try {
-      await chimeIotDevice(ipAddress.trim());
+      await chimeIotDevice(ipAddress.trim(), udpPort);
       setLastTriggerTime(new Date().toLocaleTimeString() + ' (Chime)');
-      showNotice('success', 'Confirmation chime played on ESP32 speaker.');
+      showNotice('success', 'Confirmation chime streamed to ESP32 speaker.');
     } catch (err: any) {
       showNotice('error', err?.response?.data?.message || 'Failed to send chime');
     } finally {
@@ -262,14 +294,24 @@ export default function PqcIotPage() {
     }
     setIsSpeaking(true);
     try {
-      await speakToIotDevice(ipAddress.trim(), textMessage.trim());
+      await speakToIotDevice(ipAddress.trim(), textMessage.trim(), udpPort);
       setCurrentPlayingSound('tts.raw');
       setLastTriggerTime(new Date().toLocaleTimeString() + ' (Voice)');
-      showNotice('success', 'Voice announcement streamed to ESP32.');
+      showNotice('success', 'Uncompressed 44.1 kHz voice streamed to ESP32.');
     } catch (err: any) {
       showNotice('error', err?.response?.data?.message || 'Failed to send voice message');
     } finally {
       setIsSpeaking(false);
+    }
+  };
+
+  const handleStopAudio = async () => {
+    setManualRepeatEnabled(false);
+    try {
+      await stopIotAudio();
+      showNotice('success', 'Stopped active audio stream.');
+    } catch {
+      // ignore
     }
   };
 
@@ -291,13 +333,13 @@ export default function PqcIotPage() {
     }
   };
 
-  const previewPhrase = (voiceMessageTemplate || 'Alert! {defect}').replace(
+  const previewPhrase = (voiceMessageTemplate || 'Attention! Line stop. {defect}').replace(
     '{defect}',
-    'Missing thread and hole.'
+    'Missing M6 thread and micro hole.'
   );
 
   return (
-    <div style={{ display: 'flex', flexDirection: 'column', gap: 20, maxWidth: 1180 }}>
+    <div style={{ display: 'flex', flexDirection: 'column', gap: 20, width: '100%', maxWidth: 1560, margin: '0 auto' }}>
       {/* Header Bar */}
       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 16 }}>
         <div style={{ display: 'flex', gap: 14, alignItems: 'center' }}>
@@ -320,7 +362,7 @@ export default function PqcIotPage() {
               IoT Device Management
             </h2>
             <p style={{ fontSize: 12, color: 'var(--ash)', margin: '3px 0 0' }}>
-              ESP32 Bluetooth Audio Announcer &amp; automated Vision NC line-stop alarm until Supervisor closure.
+              ESP32 Wi-Fi DAC Speaker (GPIO25 · UDP {udpPort}) &amp; automated Vision NC line-stop alarm until Supervisor closure.
             </p>
           </div>
         </div>
@@ -472,15 +514,17 @@ export default function PqcIotPage() {
         </div>
       ) : (
         <div
+          className="iot-main-grid"
           style={{
             display: 'grid',
-            gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 380px), 1fr))',
+            gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 420px), 1fr))',
             gap: 20,
             alignItems: 'start',
+            width: '100%',
           }}
         >
-          {/* Left Card: ESP32 Device Config & Automated NC Alarm Loop */}
-          <div className="card" style={{ padding: 24 }}>
+          {/* Left Card: ESP32 Wi-Fi DAC Config & Automated NC Alarm Loop */}
+          <div className="card" style={{ padding: 24, minWidth: 0 }}>
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 18 }}>
               <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
                 <ShieldAlert size={18} color="var(--copper-bronze)" />
@@ -510,7 +554,7 @@ export default function PqcIotPage() {
                     fontSize: 11,
                   }}
                 >
-                  ESP32 v15.0
+                  Wi-Fi DAC · GPIO25
                 </span>
               )}
             </div>
@@ -532,13 +576,12 @@ export default function PqcIotPage() {
                   gap: 8,
                 }}
               >
-                <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
-                  <Bluetooth size={14} />
-                  Speaker:{' '}
-                  <strong>{pingStatus.bluetoothConnected ? 'CONNECTED' : 'SEARCHING'}</strong>
+                <span>
+                  Output: <strong>{pingStatus.outputPin || 'GPIO25 (DAC1)'}</strong> · Volume:{' '}
+                  <strong>{pingStatus.volumePercent ?? volumePercent}%</strong>
                 </span>
                 <span className="font-mono" style={{ fontSize: 11 }}>
-                  {pingStatus.ip || pingStatus.host} · {pingStatus.status || 'ONLINE'}
+                  {pingStatus.ip || pingStatus.host}:{pingStatus.udpPort || udpPort} UDP
                 </span>
               </div>
             )}
@@ -570,7 +613,7 @@ export default function PqcIotPage() {
                       Enable ESP32 IoT Alarm
                     </div>
                     <div style={{ fontSize: 11, color: 'var(--ash)' }}>
-                      Server automatically triggers speaker over LAN (runs 24/7 even with browser closed)
+                      Server streams 44.1 kHz PCM over LAN UDP (runs 24/7 even with browser closed)
                     </div>
                   </div>
                   <input
@@ -624,7 +667,7 @@ export default function PqcIotPage() {
                       Play All-Clear Chime on NC Closure
                     </div>
                     <div style={{ fontSize: 11, color: 'var(--ash)' }}>
-                      Sends one short confirmation chime when the NC is cleared
+                      Stops alarm within 12 ms and plays a short confirmation chime when cleared
                     </div>
                   </div>
                   <input
@@ -636,29 +679,85 @@ export default function PqcIotPage() {
                 </label>
               </div>
 
-              {/* Device IP Address */}
-              <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
-                <label style={{ fontSize: 13, fontWeight: 500, color: 'var(--charcoal)' }}>
-                  Device IP Address
-                </label>
-                <div style={{ position: 'relative', display: 'flex', alignItems: 'center' }}>
-                  <Wifi size={15} color="var(--slate)" style={{ position: 'absolute', left: 12 }} />
+              {/* Device IP Address + UDP Port */}
+              <div className="iot-split-row" style={{ display: 'grid', gridTemplateColumns: 'minmax(0, 1fr) 128px', gap: 12 }}>
+                <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+                  <label style={{ fontSize: 13, fontWeight: 500, color: 'var(--charcoal)' }}>
+                    ESP32 IP Address
+                  </label>
+                  <div style={{ position: 'relative', display: 'flex', alignItems: 'center' }}>
+                    <Wifi size={15} color="var(--slate)" style={{ position: 'absolute', left: 12 }} />
+                    <input
+                      type="text"
+                      value={ipAddress}
+                      onChange={(e) => setIpAddress(e.target.value)}
+                      className="input"
+                      style={{ minHeight: 38, fontSize: 14, paddingLeft: 36, width: '100%' }}
+                      placeholder="e.g. 192.168.1.105"
+                    />
+                  </div>
+                </div>
+
+                <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+                  <label style={{ fontSize: 13, fontWeight: 500, color: 'var(--charcoal)' }}>
+                    UDP Port
+                  </label>
                   <input
-                    type="text"
-                    value={ipAddress}
-                    onChange={(e) => setIpAddress(e.target.value)}
-                    className="input"
-                    style={{ minHeight: 38, fontSize: 14, paddingLeft: 36, width: '100%' }}
-                    placeholder="e.g. 192.168.1.100 or factory-alarm.local"
+                    type="number"
+                    min={1}
+                    max={65535}
+                    value={udpPort}
+                    onChange={(e) => setUdpPort(Number(e.target.value))}
+                    className="input font-mono"
+                    style={{ minHeight: 38, fontSize: 14, width: '100%' }}
                   />
                 </div>
-                <p style={{ fontSize: 11, color: 'var(--ash)', margin: 0 }}>
-                  Local LAN IP address of the ESP32 Audio Announcer module on the same network as the server.
-                </p>
+              </div>
+
+              {/* Live ESP32 Volume Slider (/vol?v=N) */}
+              <div
+                style={{
+                  padding: '12px 14px',
+                  borderRadius: 10,
+                  background: 'var(--bone-white)',
+                  border: '1px solid var(--silk)',
+                  display: 'flex',
+                  flexDirection: 'column',
+                  gap: 8,
+                }}
+              >
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                  <label
+                    style={{
+                      fontSize: 13,
+                      fontWeight: 500,
+                      color: 'var(--charcoal)',
+                      display: 'inline-flex',
+                      alignItems: 'center',
+                      gap: 6,
+                    }}
+                  >
+                    <Sliders size={14} color="var(--copper-bronze)" />
+                    Speaker Volume (ESP32 Live)
+                  </label>
+                  <span className="font-mono" style={{ fontSize: 13, fontWeight: 700, color: 'var(--copper-bronze)' }}>
+                    {volumePercent}% {isSettingVolume ? '· syncing...' : ''}
+                  </span>
+                </div>
+                <input
+                  type="range"
+                  min={0}
+                  max={100}
+                  value={volumePercent}
+                  onChange={(e) => setVolumePercent(Number(e.target.value))}
+                  onMouseUp={(e) => void handleApplyLiveVolume(Number((e.target as HTMLInputElement).value))}
+                  onTouchEnd={(e) => void handleApplyLiveVolume(Number((e.target as HTMLInputElement).value))}
+                  style={{ width: '100%', accentColor: 'var(--copper-bronze)', cursor: 'pointer' }}
+                />
               </div>
 
               {/* Alarm Mode & Repeat Interval */}
-              <div style={{ display: 'grid', gridTemplateColumns: '1fr 140px', gap: 12 }}>
+              <div className="iot-split-row" style={{ display: 'grid', gridTemplateColumns: 'minmax(0, 1fr) 144px', gap: 12 }}>
                 <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
                   <label style={{ fontSize: 13, fontWeight: 500, color: 'var(--charcoal)' }}>
                     NC Alarm Mode
@@ -671,7 +770,7 @@ export default function PqcIotPage() {
                   >
                     <option value="VOICE_WITH_FALLBACK">Voice Defect + Siren Fallback</option>
                     <option value="ALTERNATE_SIREN_VOICE">Alternate Siren &amp; Voice</option>
-                    <option value="SIREN_ONLY">Pre-Recorded Siren Only (100% Offline)</option>
+                    <option value="SIREN_ONLY">Emergency Siren Only (100% Offline)</option>
                   </select>
                 </div>
 
@@ -694,10 +793,10 @@ export default function PqcIotPage() {
                 </div>
               </div>
 
-              {/* Pre-Recorded Sound File */}
+              {/* Built-in Alarm Sound Profile */}
               <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
                 <label style={{ fontSize: 13, fontWeight: 500, color: 'var(--charcoal)' }}>
-                  Sound File (Siren / Fallback)
+                  Alarm Tone (Siren / Offline Fallback)
                 </label>
                 <select
                   value={sound}
@@ -705,8 +804,8 @@ export default function PqcIotPage() {
                   className="input"
                   style={{ height: 38, fontSize: 13 }}
                 >
-                  <option value="emergency.raw">Emergency Alarm (emergency.raw)</option>
-                  <option value="finish_him.raw">Finish Him (finish_him.raw)</option>
+                  <option value="emergency.raw">Emergency Sweep Siren (emergency.raw)</option>
+                  <option value="finish_him.raw">Urgent Shop-Floor Quad Buzzer (finish_him.raw)</option>
                 </select>
               </div>
 
@@ -721,11 +820,10 @@ export default function PqcIotPage() {
                   onChange={(e) => setVoiceMessageTemplate(e.target.value)}
                   className="input"
                   style={{ minHeight: 38, fontSize: 13 }}
-                  placeholder="Alert! {defect}"
+                  placeholder="Attention! Line stop. {defect}"
                 />
                 <p style={{ fontSize: 11, color: 'var(--ash)', margin: 0 }}>
-                  Keep short (&lt; 2.5s for ESP32 First-Word Lock buffer). Preview:{' '}
-                  <strong style={{ color: 'var(--charcoal)' }}>&ldquo;{previewPhrase}&rdquo;</strong>
+                  Preview: <strong style={{ color: 'var(--charcoal)' }}>&ldquo;{previewPhrase}&rdquo;</strong>
                 </p>
               </div>
 
@@ -752,22 +850,29 @@ export default function PqcIotPage() {
             </div>
           </div>
 
-          {/* Right Column: Manual ESP32 Tester + System Integration Notes */}
-          <div style={{ display: 'flex', flexDirection: 'column', gap: 20 }}>
-            {/* Direct Manual Test Card (Exact controls from client/aqs-automation) */}
-            <div className="card" style={{ padding: 24 }}>
+          {/* Right Column: Manual ESP32 Tester + Hardware Notes */}
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 20, minWidth: 0 }}>
+            <div className="card" style={{ padding: 24, minWidth: 0 }}>
               <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 18 }}>
                 <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
                   <Volume2 size={18} color="var(--copper-bronze)" />
                   <h3 style={{ fontSize: 15, fontWeight: 600, color: 'var(--charcoal)', margin: 0 }}>
-                    ESP32 Audio Announcer — Manual Test
+                    ESP32 Wi-Fi Speaker — Manual Test
                   </h3>
                 </div>
+                <button
+                  type="button"
+                  className="btn btn-secondary"
+                  onClick={handleStopAudio}
+                  style={{ minHeight: 30, fontSize: 11, padding: '0 10px', display: 'inline-flex', alignItems: 'center', gap: 5 }}
+                >
+                  <Square size={11} /> Stop Audio
+                </button>
               </div>
 
               <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
                 {/* Trigger Siren & Chime */}
-                <div style={{ display: 'grid', gridTemplateColumns: '1fr auto', gap: 10 }}>
+                <div className="iot-split-row" style={{ display: 'grid', gridTemplateColumns: 'minmax(0, 1fr) auto', gap: 10 }}>
                   <button
                     type="button"
                     className="btn btn-primary"
@@ -784,7 +889,7 @@ export default function PqcIotPage() {
                     }}
                   >
                     {isTriggering ? <Loader2 size={16} className="animate-spin" /> : <ServerCog size={16} />}
-                    {isTriggering ? 'Triggering...' : 'Test Pre-recorded Alarm'}
+                    {isTriggering ? 'Streaming Alarm...' : 'Test Pre-recorded Alarm'}
                   </button>
 
                   <button
@@ -825,7 +930,7 @@ export default function PqcIotPage() {
                     className="input"
                     rows={2}
                     style={{ fontSize: 13, resize: 'none' }}
-                    placeholder="Type a short message to be spoken on Bluetooth speaker..."
+                    placeholder="Type any announcement to stream over Wi-Fi UDP to GPIO25 speaker..."
                   />
                   <button
                     type="button"
@@ -844,7 +949,7 @@ export default function PqcIotPage() {
                     }}
                   >
                     {isSpeaking ? <Loader2 size={16} className="animate-spin" /> : <Mic size={16} />}
-                    {isSpeaking ? 'Generating Audio...' : 'Send Voice Message'}
+                    {isSpeaking ? 'Streaming Voice...' : 'Send Voice Message'}
                   </button>
                 </div>
 
@@ -911,12 +1016,12 @@ export default function PqcIotPage() {
               </div>
             </div>
 
-            {/* System Integration Card */}
+            {/* Hardware & Protocol Notes Card */}
             <div className="card" style={{ padding: 20 }}>
               <div style={{ display: 'flex', alignItems: 'center', gap: 10, marginBottom: 12 }}>
                 <ServerCog size={17} color="var(--copper-bronze)" />
                 <h3 style={{ fontSize: 14, fontWeight: 600, color: 'var(--charcoal)', margin: 0 }}>
-                  How Automated NC Alarm Works
+                  ESP32 Wi-Fi DAC Architecture
                 </h3>
               </div>
 
@@ -933,17 +1038,16 @@ export default function PqcIotPage() {
                 }}
               >
                 <li>
-                  When Vision AI detects a <strong>Missing M6 Thread</strong> or <strong>Missing Micro-Hole</strong>, an NC line-stop locks the station and immediately triggers the ESP32 speaker.
+                  Streams uncompressed <strong>44.1 kHz 16-bit mono PCM</strong> directly over <strong>UDP port {udpPort}</strong> to your ESP32&apos;s built-in <strong>GPIO25 (DAC1)</strong> pin — zero Bluetooth dropouts and no clip-length limit.
                 </li>
                 <li>
-                  The backend automatically repeats the alert every <strong>{repeatIntervalSeconds}s</strong> until a Supervisor or Admin closes (<strong>CLEARED</strong>) the NC.
+                  When Vision AI locks an NC for a <strong>Missing M6 Thread</strong> or <strong>Missing Micro-Hole</strong>, the alarm repeats every <strong>{repeatIntervalSeconds}s</strong> until a Supervisor or Admin clears the NC (stops within 12 ms upon clearance).
                 </li>
                 <li>
-                  Voice phrases are cached in RAM; if factory internet drops, it seamlessly falls back to the ESP32 built-in Emergency Siren over local LAN.
+                  Live volume slider syncs directly with <code>http://&lt;esp32-ip&gt;/vol?v=N</code>.
                 </li>
                 <li>
-                  Connects directly via Bluetooth A2DP to <strong>Mini boost 4</strong> (firmware stored in{' '}
-                  <code>firmware/esp32_audio_announcer/</code>).
+                  If plant internet drops, voice alerts automatically fall back to the built-in offline Emergency Siren over LAN.
                 </li>
               </ul>
             </div>

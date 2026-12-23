@@ -28,6 +28,13 @@ export const SIDEBAR_MODULES: SidebarModuleDef[] = [
     defaultRoles: ['ADMIN', 'QUALITY_INSPECTOR', 'SUPERVISOR', 'VIEWER', 'WORKER'],
   },
   {
+    path: '/pqc/dispatch-verify',
+    label: 'Dispatch Verify',
+    section: 'Quality',
+    description: 'Pre-dispatch 2D matrix scan gate (Green cleared / Red rejected / Amber unscanned)',
+    defaultRoles: ['ADMIN', 'QUALITY_INSPECTOR', 'SUPERVISOR', 'VIEWER', 'WORKER'],
+  },
+  {
     path: VISION_STUDIO_PATH,
     label: 'AI Model Studio',
     section: 'Quality',
