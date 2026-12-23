@@ -11,7 +11,7 @@ import { startCameraEngine, stopCameraEngine, resetCameraEngine, recordStationRe
 import {
   AlertTriangle,
   BarChart3, FileText, Settings, Bell, Menu, LogOut, RotateCcw, Nfc,
-  Users, CheckCircle, CheckCheck, X, ScanBarcode, Target, Cpu, LayoutGrid, HardDrive
+  Users, CheckCircle, CheckCheck, X, ScanBarcode, Target, Cpu, LayoutGrid, HardDrive, Router
 } from 'lucide-react';
 
 const navSections = [
@@ -35,6 +35,7 @@ const navSections = [
     title: 'System',
     items: [
       { label: 'Archive & Backups', path: '/pqc/vision-archive', icon: HardDrive, roles: ['ADMIN', 'SUPERVISOR'] },
+      { label: 'IoT Devices', path: '/pqc/iot-devices', icon: Router, roles: ['ADMIN', 'SUPERVISOR'] },
       { label: 'Users', path: '/settings/users', icon: Users, roles: ['ADMIN'] },
       { label: 'Settings', path: '/settings', icon: Settings, roles: ['ADMIN'] },
     ],

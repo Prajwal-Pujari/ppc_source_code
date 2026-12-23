@@ -6,6 +6,7 @@ import ShopFloorVisionMonitorPage from '@/pages/pqc/ShopFloorVisionMonitorPage';
 import VisionIntelligencePage from '@/pages/pqc/VisionIntelligencePage';
 import VisionNfcShiftsPage from '@/pages/pqc/VisionNfcShiftsPage';
 import VisionArchivePage from '@/pages/pqc/VisionArchivePage';
+import PqcIotPage from '@/pages/pqc/PqcIotPage';
 import { useAuthStore } from '@/store/authStore';
 import { QueryClientProvider } from '@tanstack/react-query';
 import { queryClient } from '@/lib/queryClient';
@@ -73,6 +74,7 @@ export default function App() {
               <Route path="/pqc/vision-results" element={<SidebarAccessGate path="/pqc/vision-results"><VisionInspectionResultsPage /></SidebarAccessGate>} />
               <Route path="/pqc/vision-shifts" element={<SidebarAccessGate path="/settings/users"><VisionNfcShiftsPage /></SidebarAccessGate>} />
               <Route path="/pqc/vision-archive" element={<SidebarAccessGate path="/pqc/vision-archive"><VisionArchivePage /></SidebarAccessGate>} />
+              <Route path="/pqc/iot-devices" element={<SidebarAccessGate path="/pqc/iot-devices"><PqcIotPage /></SidebarAccessGate>} />
               <Route path="/operations-tracking" element={<OperationsAnalyticsPage />} />
               <Route path="/assign-operations" element={<AssignOperationsPage />} />
               <Route path="/nc-records" element={<SidebarAccessGate path="/nc-records"><NcRecordsPage /></SidebarAccessGate>} />

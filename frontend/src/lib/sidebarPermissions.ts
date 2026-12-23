@@ -64,6 +64,13 @@ export const SIDEBAR_MODULES: SidebarModuleDef[] = [
     defaultRoles: ['ADMIN', 'SUPERVISOR'],
   },
   {
+    path: '/pqc/iot-devices',
+    label: 'IoT Devices',
+    section: 'System',
+    description: 'ESP32 alarm announcer & automated NC audio alerts',
+    defaultRoles: ['ADMIN', 'SUPERVISOR'],
+  },
+  {
     path: '/settings/users',
     label: 'Users',
     section: 'System',

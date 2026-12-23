@@ -39,6 +39,7 @@ public class VisionService {
     private final FactoryRepository factoryRepository;
     private final MesEventPublisher eventPublisher;
     private final VisionEmailService emailService;
+    private final IotService iotService;
     private final PasswordEncoder passwordEncoder;
     private final UserAuthAuditLogRepository authAuditLogRepository;
 
@@ -52,6 +53,7 @@ public class VisionService {
             FactoryRepository factoryRepository,
             MesEventPublisher eventPublisher,
             VisionEmailService emailService,
+            IotService iotService,
             PasswordEncoder passwordEncoder,
             UserAuthAuditLogRepository authAuditLogRepository
     ) {
@@ -64,6 +66,7 @@ public class VisionService {
         this.factoryRepository = factoryRepository;
         this.eventPublisher = eventPublisher;
         this.emailService = emailService;
+        this.iotService = iotService;
         this.passwordEncoder = passwordEncoder;
         this.authAuditLogRepository = authAuditLogRepository;
     }
@@ -738,6 +741,7 @@ public class VisionService {
             createdEscalation = escalationRepository.save(createdEscalation);
             notifyHigherAuthority(createdEscalation, isRepeatNc);
             emailService.sendNcEscalationAsync(createdEscalation, isRepeatNc);
+            iotService.onVisionNcRaised(createdEscalation);
         } else if (isRepeatNc) {
             notifyRepeatNcReturn(savedResult, priorNcCode);
             emailService.sendRepeatNcReturnAsync(savedResult, priorNcCode);
@@ -798,6 +802,7 @@ public class VisionService {
         VisionNcEscalation saved = escalationRepository.save(esc);
         notifyNcCleared(saved);
         emailService.sendNcClearedAsync(saved);
+        iotService.onVisionNcCleared(saved);
         return saved;
     }
 
