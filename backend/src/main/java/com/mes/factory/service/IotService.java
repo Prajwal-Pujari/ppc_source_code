@@ -459,8 +459,23 @@ public class IotService {
             attrs.setOutputFormat("s16le");
             attrs.setAudioAttributes(audio);
 
-            ws.schild.jave.Encoder encoder = new ws.schild.jave.Encoder();
-            encoder.encode(new ws.schild.jave.MultimediaObject(tempMp3), tempRaw, attrs);
+            ws.schild.jave.process.ffmpeg.DefaultFFMPEGLocator locator =
+                    new ws.schild.jave.process.ffmpeg.DefaultFFMPEGLocator();
+            File ffmpegBin = new File(locator.getExecutablePath());
+            if (ffmpegBin.exists() && !ffmpegBin.canExecute()) {
+                ffmpegBin.setExecutable(true, false);
+            }
+
+            ws.schild.jave.Encoder encoder = new ws.schild.jave.Encoder(locator);
+            try {
+                encoder.encode(new ws.schild.jave.MultimediaObject(tempMp3), tempRaw, attrs);
+            } catch (Exception firstErr) {
+                // Retry once after explicitly fixing +x on extracted Linux FFmpeg binary
+                if (ffmpegBin.exists()) {
+                    ffmpegBin.setExecutable(true, false);
+                }
+                encoder.encode(new ws.schild.jave.MultimediaObject(tempMp3), tempRaw, attrs);
+            }
 
             byte[] rawBytes = Files.readAllBytes(tempRaw.toPath());
             if (rawBytes.length == 0) {
