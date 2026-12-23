@@ -484,6 +484,7 @@ export interface DispatchVerifyResponse {
   subheadline: string;
   actionGuidance: string;
   verifiedAt: string;
+  duplicateScan?: boolean;
   totalInspectionScans: number;
   hasPriorNc: boolean;
   wasReworkedAndPassed: boolean;

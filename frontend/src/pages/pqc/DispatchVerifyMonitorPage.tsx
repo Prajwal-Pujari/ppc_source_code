@@ -142,6 +142,7 @@ export default function DispatchVerifyMonitorPage() {
 
   const hidBufRef = useRef('');
   const hidLastKeyRef = useRef(0);
+  const lastProcessedScanRef = useRef<{ serial: string; at: number }>({ serial: '', at: 0 });
   const soundEnabledRef = useRef(soundEnabled);
   const verifyingRef = useRef(false);
 
@@ -184,8 +185,20 @@ export default function DispatchVerifyMonitorPage() {
 
   const runVerification = useCallback(
     async (rawSerial: string, recordScan = true) => {
-      const clean = rawSerial.trim();
+      const clean = rawSerial.replace(/[\r\n\t]+/g, '').trim();
       if (!clean || verifyingRef.current) return;
+
+      // Prevent continuous-beam USB barcode scanners from spam-firing the exact same part repeatedly
+      const now = Date.now();
+      if (
+        recordScan &&
+        lastProcessedScanRef.current.serial.toLowerCase() === clean.toLowerCase() &&
+        now - lastProcessedScanRef.current.at < 5000
+      ) {
+        setManualInput('');
+        return;
+      }
+
       verifyingRef.current = true;
       setVerifying(true);
       setScanError(null);
@@ -195,10 +208,11 @@ export default function DispatchVerifyMonitorPage() {
           stationName: 'DISPATCH-1',
           recordScan,
         });
+        lastProcessedScanRef.current = { serial: clean, at: Date.now() };
         setResult(res);
         setManualInput('');
 
-        if (recordScan && soundEnabledRef.current) {
+        if (recordScan && !res.duplicateScan && soundEnabledRef.current) {
           playDispatchTone(res.tone);
         }
         if (recordScan) {
@@ -220,6 +234,12 @@ export default function DispatchVerifyMonitorPage() {
       if (e.key === 'Escape') {
         setResult(null);
         setScanError(null);
+        lastProcessedScanRef.current = { serial: '', at: 0 };
+        return;
+      }
+
+      // Ignore pure modifier keypresses (Shift/CapsLock for uppercase CIE-... codes) without breaking timing
+      if (e.key === 'Shift' || e.key === 'Control' || e.key === 'Alt' || e.key === 'Meta' || e.key === 'CapsLock') {
         return;
       }
 
@@ -231,19 +251,22 @@ export default function DispatchVerifyMonitorPage() {
       const now = Date.now();
       const gap = now - hidLastKeyRef.current;
 
-      if (e.key === 'Enter') {
+      if (e.key === 'Enter' || e.key === 'Tab') {
         const captured = hidBufRef.current.trim();
         hidBufRef.current = '';
-        if (captured.length >= 4 && gap < 150) {
+        if (captured.length >= 4 && gap < 350) {
           e.preventDefault();
           e.stopPropagation();
+          if (document.activeElement instanceof HTMLElement) {
+            document.activeElement.blur();
+          }
           void runVerification(captured, true);
         }
         return;
       }
 
       if (e.key.length === 1 && !e.ctrlKey && !e.metaKey && !e.altKey) {
-        if (gap > 110) {
+        if (gap > 220) {
           hidBufRef.current = e.key;
         } else {
           hidBufRef.current += e.key;
@@ -519,9 +542,11 @@ export default function DispatchVerifyMonitorPage() {
           {result && (
             <button
               type="button"
-              onClick={() => {
+              onClick={(e) => {
+                e.currentTarget.blur();
                 setResult(null);
                 setScanError(null);
+                lastProcessedScanRef.current = { serial: '', at: 0 };
               }}
               style={{
                 height: 30,
@@ -716,6 +741,12 @@ export default function DispatchVerifyMonitorPage() {
                     <span>PRE-DISPATCH VERDICT</span>
                     <span>·</span>
                     <span>{formatIstTime(result.verifiedAt)} IST</span>
+                    {result.duplicateScan && (
+                      <>
+                        <span>·</span>
+                        <span style={{ color: P.inkDim }}>ALREADY LOGGED TODAY</span>
+                      </>
+                    )}
                     {result.wasReworkedAndPassed && (
                       <>
                         <span>·</span>
@@ -1027,7 +1058,7 @@ export default function DispatchVerifyMonitorPage() {
                   {summary?.unscannedToday ?? 0}
                 </div>
                 <div className="font-mono" style={{ fontSize: 9.5, color: P.inkDim, marginTop: 5 }}>
-                  PENDING
+                  UNSCANNED
                 </div>
               </div>
             </div>
@@ -1051,7 +1082,10 @@ export default function DispatchVerifyMonitorPage() {
                     <button
                       key={item.id}
                       type="button"
-                      onClick={() => void runVerification(item.dataMatrix, false)}
+                      onClick={(e) => {
+                        e.currentTarget.blur();
+                        void runVerification(item.dataMatrix, false);
+                      }}
                       style={{
                         textAlign: 'left',
                         padding: '10px 6px',

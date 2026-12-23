@@ -13,6 +13,8 @@ public interface VisionDispatchScanRepository extends JpaRepository<VisionDispat
 
     List<VisionDispatchScan> findTop30ByOrderByScannedAtDesc();
 
+    List<VisionDispatchScan> findTop200ByOrderByScannedAtDesc();
+
     List<VisionDispatchScan> findByDataMatrixIgnoreCaseOrderByScannedAtDesc(String dataMatrix);
 
     List<VisionDispatchScan> findByScannedAtAfterOrderByScannedAtDesc(OffsetDateTime since);

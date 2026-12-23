@@ -973,7 +973,7 @@ public class VisionService {
     // -------------------------------------------------------------------------
     @Transactional
     public Map<String, Object> verifyPartForDispatch(String rawDataMatrix, String stationName, boolean recordScan) {
-        String dm = rawDataMatrix == null ? "" : rawDataMatrix.trim();
+        String dm = rawDataMatrix == null ? "" : rawDataMatrix.replaceAll("[\\r\\n\\t]+", "").trim();
         if (dm.isEmpty()) {
             throw new IllegalArgumentException("2D Data Matrix serial is required.");
         }
@@ -1052,8 +1052,16 @@ public class VisionService {
                 .findFirst()
                 .orElse(null);
 
-        VisionDispatchScan savedLog = null;
-        if (recordScan) {
+        // Deduplicate same-day identical verdicts so scanning the same part again never inflates counts or spams rows
+        OffsetDateTime startOfTodayUtc = ZonedDateTime.now(IST).toLocalDate().atStartOfDay(IST).toOffsetDateTime();
+        VisionDispatchScan latestTodayScan = priorDispatchScans.stream()
+                .filter(s -> s.getScannedAt() != null && !s.getScannedAt().isBefore(startOfTodayUtc))
+                .findFirst()
+                .orElse(null);
+        boolean duplicateScan = latestTodayScan != null && verdict.equalsIgnoreCase(latestTodayScan.getVerdict());
+
+        VisionDispatchScan savedLog = latestTodayScan;
+        if (recordScan && !duplicateScan) {
             CustomUserDetails currentUser = getCurrentAuthenticatedUser();
             savedLog = dispatchScanRepository.save(VisionDispatchScan.builder()
                     .dataMatrix(dm)
@@ -1078,6 +1086,7 @@ public class VisionService {
         out.put("subheadline", subheadline);
         out.put("actionGuidance", actionGuidance);
         out.put("verifiedAt", OffsetDateTime.now());
+        out.put("duplicateScan", duplicateScan);
         out.put("totalInspectionScans", results.size());
         out.put("hasPriorNc", !ncs.isEmpty());
         out.put("wasReworkedAndPassed", clearedForDispatch && !ncs.isEmpty());
@@ -1098,23 +1107,40 @@ public class VisionService {
         ZonedDateTime startOfTodayIst = ZonedDateTime.now(IST).toLocalDate().atStartOfDay(IST);
         List<VisionDispatchScan> todayScans = dispatchScanRepository
                 .findByScannedAtAfterOrderByScannedAtDesc(startOfTodayIst.toOffsetDateTime());
-        List<VisionDispatchScan> recentScans = dispatchScanRepository.findTop30ByOrderByScannedAtDesc();
+        List<VisionDispatchScan> recentRaw = dispatchScanRepository.findTop200ByOrderByScannedAtDesc();
 
-        long clearedToday = todayScans.stream()
+        // Count UNIQUE parts today using each part's LATEST verdict (prevents re-scans from inflating counts)
+        Map<String, VisionDispatchScan> uniqueTodayByPart = new LinkedHashMap<>();
+        for (VisionDispatchScan scan : todayScans) {
+            if (scan.getDataMatrix() == null) continue;
+            String key = scan.getDataMatrix().trim().toLowerCase();
+            uniqueTodayByPart.putIfAbsent(key, scan);
+        }
+
+        long clearedToday = uniqueTodayByPart.values().stream()
                 .filter(s -> "APPROVED".equalsIgnoreCase(s.getVerdict()))
                 .count();
-        long unscannedToday = todayScans.stream()
+        long unscannedToday = uniqueTodayByPart.values().stream()
                 .filter(s -> "NOT_INSPECTED".equalsIgnoreCase(s.getVerdict()))
                 .count();
-        long blockedToday = todayScans.size() - clearedToday - unscannedToday;
+        long blockedToday = uniqueTodayByPart.size() - clearedToday - unscannedToday;
+
+        // Deduplicate Recent Scans list to 1 latest entry per unique part (max 30 parts)
+        Map<String, VisionDispatchScan> uniqueRecentByPart = new LinkedHashMap<>();
+        for (VisionDispatchScan scan : recentRaw) {
+            if (scan.getDataMatrix() == null) continue;
+            String key = scan.getDataMatrix().trim().toLowerCase();
+            uniqueRecentByPart.putIfAbsent(key, scan);
+            if (uniqueRecentByPart.size() >= 30) break;
+        }
 
         Map<String, Object> out = new LinkedHashMap<>();
-        out.put("totalToday", todayScans.size());
+        out.put("totalToday", uniqueTodayByPart.size());
         out.put("clearedToday", clearedToday);
         out.put("blockedToday", blockedToday);
         out.put("unscannedToday", unscannedToday);
         out.put("currentShift", detectCurrentShift());
-        out.put("recentScans", recentScans);
+        out.put("recentScans", new ArrayList<>(uniqueRecentByPart.values()));
         return out;
     }
 
