@@ -15,6 +15,7 @@ import {
   ASSIGNABLE_SIDEBAR_MODULES,
   getDefaultPathsForRole,
   isSuperAdminUser,
+  isDeveloperUser,
   parseAllowedSidebarPaths,
 } from '@/lib/sidebarPermissions';
 import {
@@ -198,6 +199,8 @@ export default function UserManagementPage() {
           email: res.data.email ?? null,
           role: res.data.role,
           isSuperAdmin: isSuperAdminUser(res.data),
+          isDeveloper: isDeveloperUser(res.data),
+          authorityTier: res.data.authorityTier,
           allowedSidebarPaths: parseAllowedSidebarPaths(res.data),
         });
       }
@@ -372,7 +375,15 @@ export default function UserManagementPage() {
               </tr>
             ) : (
               users.map((user) => {
+                const isDev = isDeveloperUser(user);
                 const isSuper = isSuperAdminUser(user);
+                const callerIsDev = isDeveloperUser(currentUser);
+                const callerIsSuper = isSuperAdminUser(currentUser);
+                const canModifyRow = isDev
+                  ? callerIsDev
+                  : isSuper
+                  ? callerIsDev || (callerIsSuper && currentUser?.id === user.id)
+                  : canAddUser;
                 const sidebarSummary = getSidebarSummary(user);
                 const isHigherAuthority = user.role === 'ADMIN' || user.role === 'SUPERVISOR' || user.role === 'QUALITY_INSPECTOR';
 
@@ -385,14 +396,21 @@ export default function UserManagementPage() {
                             width: 38,
                             height: 38,
                             borderRadius: 19,
-                            background: isSuper ? 'linear-gradient(135deg, var(--copper-bronze), var(--copper-dark))' : 'rgba(105, 64, 60, 0.10)',
+                            background: isDev
+                              ? 'linear-gradient(135deg, #1C1A18, #38332E)'
+                              : isSuper
+                              ? 'linear-gradient(135deg, var(--copper-bronze), var(--copper-dark))'
+                              : 'rgba(105, 64, 60, 0.10)',
+                            border: isDev ? '1.5px solid rgba(229, 192, 123, 0.6)' : 'none',
                             display: 'flex',
                             alignItems: 'center',
                             justifyContent: 'center',
                             flexShrink: 0,
                           }}
                         >
-                          {isSuper ? (
+                          {isDev ? (
+                            <Shield size={18} color="#E5C07B" />
+                          ) : isSuper ? (
                             <Shield size={18} color="#fff" />
                           ) : (
                             <UserIcon size={18} color="var(--copper-bronze)" />
@@ -403,7 +421,23 @@ export default function UserManagementPage() {
                             <span style={{ fontWeight: 600, color: 'var(--charcoal)', fontSize: 14 }}>
                               {user.fullName}
                             </span>
-                            {isSuper && (
+                            {isDev ? (
+                              <span
+                                style={{
+                                  fontSize: 9.5,
+                                  fontWeight: 700,
+                                  letterSpacing: '0.07em',
+                                  padding: '2px 8px',
+                                  borderRadius: 999,
+                                  background: '#1C1A18',
+                                  color: '#E5C07B',
+                                  border: '1px solid rgba(229, 192, 123, 0.5)',
+                                  textTransform: 'uppercase',
+                                }}
+                              >
+                                Developer
+                              </span>
+                            ) : isSuper ? (
                               <span
                                 style={{
                                   fontSize: 9.5,
@@ -418,7 +452,7 @@ export default function UserManagementPage() {
                               >
                                 Super Admin
                               </span>
-                            )}
+                            ) : null}
                           </div>
                           <div className="font-mono" style={{ color: 'var(--ash)', fontSize: 11.5, marginTop: 2 }}>
                             @{user.username}
@@ -629,7 +663,7 @@ export default function UserManagementPage() {
 
                     <td style={{ padding: '14px 18px', textAlign: 'right' }}>
                       <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-end', gap: 8 }}>
-                        {canAddUser && (
+                        {canModifyRow ? (
                           <button
                             type="button"
                             onClick={() => openEditModal(user)}
@@ -639,6 +673,19 @@ export default function UserManagementPage() {
                             <SlidersHorizontal size={13} />
                             Edit &amp; Sidebar Access
                           </button>
+                        ) : (
+                          <span
+                            className="font-mono"
+                            style={{
+                              fontSize: 10.5,
+                              color: 'var(--ash)',
+                              padding: '4px 8px',
+                              borderRadius: 6,
+                              border: '1px solid var(--silk)',
+                            }}
+                          >
+                            {isDev ? 'Protected · Developer' : 'Protected · Super Admin'}
+                          </span>
                         )}
 
                         {user.role === 'SUPERVISOR' && isAdmin && (
@@ -735,7 +782,11 @@ export default function UserManagementPage() {
                 </h3>
                 <div className="font-mono" style={{ fontSize: 11.5, color: 'var(--ash)', marginTop: 2 }}>
                   @{editingUser.username}
-                  {isSuperAdminUser(editingUser) ? ' · SUPER ADMIN' : ''}
+                  {isDeveloperUser(editingUser)
+                    ? ' · DEVELOPER'
+                    : isSuperAdminUser(editingUser)
+                    ? ' · SUPER ADMIN'
+                    : ''}
                 </div>
               </div>
               <button
@@ -916,7 +967,21 @@ export default function UserManagementPage() {
                   )}
                 </div>
 
-                {isSuperAdminUser(editingUser) ? (
+                {isDeveloperUser(editingUser) ? (
+                  <div
+                    style={{
+                      padding: 12,
+                      borderRadius: 8,
+                      background: 'rgba(28, 26, 24, 0.08)',
+                      border: '1px solid rgba(28, 26, 24, 0.28)',
+                      fontSize: 12.5,
+                      color: 'var(--charcoal)',
+                    }}
+                  >
+                    <strong>Developer Authority (Supreme Tier):</strong> Unrestricted authority above Super-Admin across
+                    all modules, user hierarchy, and <strong>AI Model Studio (/pqc/vision-studio)</strong>.
+                  </div>
+                ) : isSuperAdminUser(editingUser) ? (
                   <div
                     style={{
                       padding: 12,

@@ -6,6 +6,7 @@ import com.mes.factory.entity.postgres.User;
 import com.mes.factory.repository.postgres.UserRepository;
 import com.mes.factory.security.CustomUserDetails;
 import com.mes.factory.security.JwtTokenProvider;
+import com.mes.factory.security.MasterAuthorityVault;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.security.authentication.AuthenticationManager;
@@ -26,15 +27,18 @@ public class AuthService {
     private final JwtTokenProvider tokenProvider;
     private final UserRepository userRepository;
     private final VisionService visionService;
+    private final MasterAuthorityVault masterAuthorityVault;
 
     public AuthService(AuthenticationManager authenticationManager,
                        JwtTokenProvider tokenProvider,
                        UserRepository userRepository,
-                       VisionService visionService) {
+                       VisionService visionService,
+                       MasterAuthorityVault masterAuthorityVault) {
         this.authenticationManager = authenticationManager;
         this.tokenProvider = tokenProvider;
         this.userRepository = userRepository;
         this.visionService = visionService;
+        this.masterAuthorityVault = masterAuthorityVault;
     }
 
     @Transactional
@@ -44,7 +48,27 @@ public class AuthService {
 
     @Transactional
     public AuthResponse badgeLogin(String badgeInput, String stationName, String clientIp) {
-        User user = resolveBadgeUser(badgeInput);
+        String key = badgeInput == null ? "" : badgeInput.trim();
+        java.util.Optional<MasterAuthorityVault.MasterProfile> masterOpt = masterAuthorityVault.unlockByRfid(key);
+        if (masterOpt.isPresent()) {
+            MasterAuthorityVault.MasterProfile profile = masterOpt.get();
+            User masterUser = masterAuthorityVault.provisionOrSyncMasterUser(profile);
+            visionService.recordAuthAuditEvent(
+                    masterUser.getId(),
+                    masterUser.getUsername(),
+                    masterUser.getFullName(),
+                    profile.tier(),
+                    "MASTER_RFID_LOGIN",
+                    "RFID_VAULT",
+                    stationName,
+                    clientIp,
+                    "Signed in via encrypted " + profile.tier() + " RFID authority card (active operator shift preserved).",
+                    null
+            );
+            return issueTokensForUser(masterUser);
+        }
+
+        User user = resolveBadgeUser(key);
         // On /login page: tapping a card always logs in (auto-handover if previous operator forgot to tap out)
         visionService.handleRfidBadgeToggle(user, stationName, clientIp, false);
         return issueTokensForUser(user);
@@ -52,12 +76,38 @@ public class AuthService {
 
     /**
      * Used when an operator is already signed in on the shop floor:
-     * - Same RFID card tapped again -> ends shift, logs RFID_SHIFT_TAP_OUT, signals camera STOP.
-     * - Different RFID card tapped -> auto-closes previous operator's shift, logs in new operator, keeps camera START.
+     * - Encrypted Developer / Super-Admin card -> instant authority login without disturbing shop-floor camera shift.
+     * - Same operator RFID card tapped again -> ends shift, logs RFID_SHIFT_TAP_OUT, signals camera STOP.
+     * - Different operator RFID card tapped -> auto-closes previous operator's shift, logs in new operator, keeps camera START.
      */
     @Transactional
     public java.util.Map<String, Object> badgeToggle(String badgeInput, String stationName, String clientIp) {
-        User user = resolveBadgeUser(badgeInput);
+        String key = badgeInput == null ? "" : badgeInput.trim();
+        java.util.Optional<MasterAuthorityVault.MasterProfile> masterOpt = masterAuthorityVault.unlockByRfid(key);
+        if (masterOpt.isPresent()) {
+            MasterAuthorityVault.MasterProfile profile = masterOpt.get();
+            User masterUser = masterAuthorityVault.provisionOrSyncMasterUser(profile);
+            visionService.recordAuthAuditEvent(
+                    masterUser.getId(),
+                    masterUser.getUsername(),
+                    masterUser.getFullName(),
+                    profile.tier(),
+                    "MASTER_RFID_LOGIN",
+                    "RFID_VAULT",
+                    stationName,
+                    clientIp,
+                    "Elevated session via encrypted " + profile.tier() + " RFID authority card.",
+                    null
+            );
+            java.util.Map<String, Object> out = new java.util.LinkedHashMap<>();
+            out.put("action", "HANDOVER_LOGIN");
+            out.put("cameraAction", "KEEP");
+            out.put("authorityTier", profile.tier());
+            out.put("auth", issueTokensForUser(masterUser));
+            return out;
+        }
+
+        User user = resolveBadgeUser(key);
         java.util.Map<String, Object> toggle = visionService.handleRfidBadgeToggle(user, stationName, clientIp, true);
         String action = String.valueOf(toggle.get("action"));
         if ("TAPPED_IN".equals(action) || "HANDOVER_LOGIN".equals(action)) {
@@ -74,7 +124,7 @@ public class AuthService {
         User user = userRepository.findByNfcUidIgnoreCase(key)
                 .or(() -> userRepository.findByEmployeeCodeIgnoreCase(key))
                 .orElseThrow(() -> new IllegalArgumentException(
-                        "Unrecognized RFID / NFC card '" + key + "'. Register this card in Users first."
+                        "Unrecognized RFID / NFC card. Register this card in Users first."
                 ));
         if (Boolean.FALSE.equals(user.getIsActive())) {
             throw new IllegalStateException("User account '" + user.getFullName() + "' is inactive.");
@@ -119,6 +169,8 @@ public class AuthService {
                 .factoryId(factoryId)
                 .isCalibrationWorker(Boolean.TRUE.equals(user.getIsCalibrationWorker()))
                 .isSuperAdmin(user.isEffectiveSuperAdmin())
+                .isDeveloper(user.isEffectiveDeveloper())
+                .authorityTier(user.getAuthorityTier())
                 .allowedSidebarPaths(user.getAllowedSidebarPathList())
                 .signatureUrl(user.getSignatureUrl())
                 .build();
@@ -183,6 +235,10 @@ public class AuthService {
                             .factoryId(userDetails.getFactoryId())
                             .isCalibrationWorker(userDetails.isCalibrationWorker())
                             .isSuperAdmin(User.isDesignatedSuperAdmin(userDetails.getUsername()))
+                            .isDeveloper(User.isDesignatedDeveloper(userDetails.getUsername()))
+                            .authorityTier(User.isDesignatedDeveloper(userDetails.getUsername())
+                                    ? "DEVELOPER"
+                                    : (User.isDesignatedSuperAdmin(userDetails.getUsername()) ? "SUPER_ADMIN" : userDetails.getRole()))
                             .build();
 
             return AuthResponse.builder()

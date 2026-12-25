@@ -1,5 +1,6 @@
 import type { UserRole } from '@/types/domain.types';
 
+export const DEVELOPER_USERNAMES = ['prajwal'] as const;
 export const SUPER_ADMIN_USERNAMES = ['prajwal', 'harish_natu'] as const;
 export const VISION_STUDIO_PATH = '/pqc/vision-studio';
 
@@ -99,6 +100,10 @@ export const ASSIGNABLE_SIDEBAR_MODULES = SIDEBAR_MODULES.filter((m) => !m.super
 export interface AccessUserLike {
   username?: string | null;
   role?: string | null;
+  isDeveloper?: boolean | null;
+  developer?: boolean | null;
+  effectiveDeveloper?: boolean | null;
+  authorityTier?: string | null;
   isSuperAdmin?: boolean | null;
   superAdmin?: boolean | null;
   effectiveSuperAdmin?: boolean | null;
@@ -106,11 +111,40 @@ export interface AccessUserLike {
   allowedSidebarPathList?: string[] | null;
 }
 
+export function isDeveloperUser(user?: AccessUserLike | null): boolean {
+  if (!user) return false;
+  if (
+    user.isDeveloper ||
+    user.developer ||
+    user.effectiveDeveloper ||
+    user.authorityTier === 'DEVELOPER'
+  ) {
+    return true;
+  }
+  const uname = (user.username || '').trim().toLowerCase();
+  return (DEVELOPER_USERNAMES as readonly string[]).includes(uname);
+}
+
 export function isSuperAdminUser(user?: AccessUserLike | null): boolean {
   if (!user) return false;
-  if (user.isSuperAdmin || user.superAdmin || user.effectiveSuperAdmin) return true;
+  if (isDeveloperUser(user)) return true;
+  if (
+    user.isSuperAdmin ||
+    user.superAdmin ||
+    user.effectiveSuperAdmin ||
+    user.authorityTier === 'SUPER_ADMIN'
+  ) {
+    return true;
+  }
   const uname = (user.username || '').trim().toLowerCase();
   return (SUPER_ADMIN_USERNAMES as readonly string[]).includes(uname);
+}
+
+export function getAuthorityLabel(user?: AccessUserLike | null): string {
+  if (!user) return '';
+  if (isDeveloperUser(user)) return 'DEVELOPER';
+  if (isSuperAdminUser(user)) return 'SUPER ADMIN';
+  return (user.role || 'VIEWER').replace('_', ' ');
 }
 
 export function parseAllowedSidebarPaths(user?: AccessUserLike | null): string[] | null {

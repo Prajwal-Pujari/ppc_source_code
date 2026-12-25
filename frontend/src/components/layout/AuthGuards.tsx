@@ -53,11 +53,11 @@ export function SuperAdminGate({ children }: { children: React.ReactNode }) {
             <ShieldAlert size={24} />
           </div>
           <h2 style={{ fontSize: 19, fontWeight: 600, color: 'var(--charcoal)', marginBottom: 8 }}>
-            Super-Admin Access Required
+            Developer / Super-Admin Access Required
           </h2>
           <p style={{ fontSize: 13.5, color: 'var(--slate)', lineHeight: 1.55, margin: 0 }}>
             <strong>AI Model Studio (/pqc/vision-studio)</strong> is restricted exclusively to authorized AQS-Vision
-            Super-Administrators.
+            Developer &amp; Super-Admin accounts.
           </p>
         </div>
       </div>

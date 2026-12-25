@@ -72,12 +72,17 @@ export default function LoginPage() {
           factoryId: u.factoryId,
           isCalibrationWorker: u.calibrationWorker || u.isCalibrationWorker || false,
           isSuperAdmin: Boolean(u.isSuperAdmin || u.superAdmin),
+          isDeveloper: Boolean(u.isDeveloper || u.developer || u.authorityTier === 'DEVELOPER'),
+          authorityTier: u.authorityTier,
           allowedSidebarPaths: u.allowedSidebarPaths ?? null,
           signatureUrl: u.signatureUrl,
         };
         setAuth(userPayload, res.data.accessToken, res.data.refreshToken);
         // Shop-floor operators & quality inspectors activate the camera & open the 24/7 Quad Camera Display
-        const isShopFloor = u.role === 'WORKER' || u.role === 'QUALITY_INSPECTOR';
+        const isShopFloor =
+          !userPayload.isDeveloper &&
+          !userPayload.isSuperAdmin &&
+          (u.role === 'WORKER' || u.role === 'QUALITY_INSPECTOR');
         if (isShopFloor) {
           void startCameraEngine();
         }
@@ -108,8 +113,8 @@ export default function LoginPage() {
       if (e.key === 'Enter') {
         const captured = rfidBufRef.current.trim();
         rfidBufRef.current = '';
-        // USB RFID readers send 6-18 alphanumeric/hex chars in rapid burst (< 80ms/char)
-        if (captured.length >= 6 && captured.length <= 20 && /^[0-9A-Za-z]+$/.test(captured) && gap < 120) {
+        // USB RFID readers send 6-18 alphanumeric/hex chars in rapid burst (< 150ms/char)
+        if (captured.length >= 6 && captured.length <= 20 && /^[0-9A-Za-z]+$/.test(captured) && gap < 220) {
           e.preventDefault();
           e.stopPropagation();
           setValue('username', '');
@@ -119,7 +124,7 @@ export default function LoginPage() {
       }
 
       if (e.key.length === 1 && !e.ctrlKey && !e.metaKey && !e.altKey) {
-        if (gap > 90) {
+        if (gap > 140) {
           rfidBufRef.current = e.key;
         } else {
           rfidBufRef.current += e.key;
@@ -149,6 +154,8 @@ export default function LoginPage() {
           factoryId: u.factoryId,
           isCalibrationWorker: u.calibrationWorker || u.isCalibrationWorker || false,
           isSuperAdmin: Boolean(u.isSuperAdmin || u.superAdmin),
+          isDeveloper: Boolean(u.isDeveloper || u.developer || u.authorityTier === 'DEVELOPER'),
+          authorityTier: u.authorityTier,
           allowedSidebarPaths: u.allowedSidebarPaths ?? null,
           signatureUrl: u.signatureUrl,
         };

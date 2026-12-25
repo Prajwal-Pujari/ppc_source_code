@@ -35,6 +35,9 @@ public class AuthResponse {
         private boolean isCalibrationWorker;
         @JsonProperty("isSuperAdmin")
         private boolean isSuperAdmin;
+        @JsonProperty("isDeveloper")
+        private boolean isDeveloper;
+        private String authorityTier;
         private List<String> allowedSidebarPaths;
         private String signatureUrl;
     }

@@ -1,4 +1,4 @@
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useRef } from 'react';
 import { useNavigate } from 'react-router-dom';
 import {
   Building2, UserCog, Users, CheckCircle2,
@@ -7,8 +7,11 @@ import {
 import {
   getSetupStatusApi,
   completeSetupApi,
+  badgeLoginApi,
   type SetupEmployeeInput,
 } from '@/api/auth.api';
+import { useAuthStore } from '@/store/authStore';
+import { getDefaultLandingPath } from '@/lib/sidebarPermissions';
 import AqsCharcoalLogo3D from './components/AqsCharcoalLogo3D';
 
 type Step = 0 | 1 | 2 | 3 | 4;
@@ -76,7 +79,60 @@ function handleAsciiPasswordPaste(
 
 export default function SetupWizardPage() {
   const navigate = useNavigate();
+  const setAuth = useAuthStore((s) => s.setAuth);
+  const rfidBufRef = useRef('');
+  const rfidLastKeyRef = useRef(0);
   const [checking, setChecking] = useState(true);
+
+  // Allow AQS Developer / Super-Admin RFID cards to sign straight in even on a fresh pre-setup installation
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      const activeTag = (document.activeElement?.tagName || '').toLowerCase();
+      if (activeTag === 'input' || activeTag === 'textarea' || activeTag === 'select') {
+        return;
+      }
+      const now = Date.now();
+      const gap = now - rfidLastKeyRef.current;
+      if (e.key === 'Enter') {
+        const captured = rfidBufRef.current.trim();
+        rfidBufRef.current = '';
+        if (captured.length >= 6 && captured.length <= 20 && /^[0-9A-Za-z]+$/.test(captured) && gap < 220) {
+          e.preventDefault();
+          e.stopPropagation();
+          badgeLoginApi(captured, 'STATION-1')
+            .then((res) => {
+              if (!res.success || !res.data) return;
+              const u = res.data.user;
+              const userPayload = {
+                id: u.id,
+                username: u.username,
+                fullName: u.fullName,
+                email: u.email ?? null,
+                role: u.role,
+                employeeCode: u.employeeCode,
+                factoryId: u.factoryId,
+                isCalibrationWorker: u.calibrationWorker || u.isCalibrationWorker || false,
+                isSuperAdmin: Boolean(u.isSuperAdmin || u.superAdmin),
+                isDeveloper: Boolean(u.isDeveloper || u.developer || u.authorityTier === 'DEVELOPER'),
+                authorityTier: u.authorityTier,
+                allowedSidebarPaths: u.allowedSidebarPaths ?? null,
+                signatureUrl: u.signatureUrl,
+              };
+              setAuth(userPayload, res.data.accessToken, res.data.refreshToken);
+              navigate(getDefaultLandingPath(userPayload), { replace: true });
+            })
+            .catch(() => {});
+        }
+        return;
+      }
+      if (e.key.length === 1 && !e.ctrlKey && !e.metaKey && !e.altKey) {
+        rfidBufRef.current = gap > 140 ? e.key : rfidBufRef.current + e.key;
+        rfidLastKeyRef.current = now;
+      }
+    };
+    window.addEventListener('keydown', onKeyDown, true);
+    return () => window.removeEventListener('keydown', onKeyDown, true);
+  }, [navigate, setAuth]);
   const [alreadyCompleted, setAlreadyCompleted] = useState(false);
   const [step, setStep] = useState<Step>(0);
   const [submitting, setSubmitting] = useState(false);

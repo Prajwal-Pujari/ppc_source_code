@@ -19,6 +19,9 @@ export interface User {
   isCalibrationWorker?: boolean;
   isSuperAdmin?: boolean;
   effectiveSuperAdmin?: boolean;
+  isDeveloper?: boolean;
+  effectiveDeveloper?: boolean;
+  authorityTier?: string;
   allowedSidebarPaths?: string | null;
   allowedSidebarPathList?: string[] | null;
   department?: string | null;

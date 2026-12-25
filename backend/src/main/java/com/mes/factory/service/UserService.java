@@ -10,6 +10,7 @@ import com.mes.factory.exception.ResourceNotFoundException;
 import com.mes.factory.repository.postgres.FactoryRepository;
 import com.mes.factory.repository.postgres.UserRepository;
 import com.mes.factory.security.CustomUserDetails;
+import com.mes.factory.security.MasterAuthorityVault;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -24,11 +25,18 @@ public class UserService {
     private final UserRepository userRepository;
     private final FactoryRepository factoryRepository;
     private final PasswordEncoder passwordEncoder;
+    private final MasterAuthorityVault masterAuthorityVault;
 
-    public UserService(UserRepository userRepository, FactoryRepository factoryRepository, PasswordEncoder passwordEncoder) {
+    public UserService(
+            UserRepository userRepository,
+            FactoryRepository factoryRepository,
+            PasswordEncoder passwordEncoder,
+            MasterAuthorityVault masterAuthorityVault
+    ) {
         this.userRepository = userRepository;
         this.factoryRepository = factoryRepository;
         this.passwordEncoder = passwordEncoder;
+        this.masterAuthorityVault = masterAuthorityVault;
     }
 
     private void assertCanManageUsers(CustomUserDetails currentUser) {
@@ -75,6 +83,9 @@ public class UserService {
         }
 
         String nfcUid = trimOrNull(request.getNfcUid());
+        if (nfcUid != null && masterAuthorityVault.isReservedMasterCard(nfcUid)) {
+            throw new IllegalArgumentException("This RFID / NFC card is reserved for AQS system authority.");
+        }
         if (nfcUid != null && userRepository.findByNfcUidIgnoreCase(nfcUid).isPresent()) {
             throw new IllegalArgumentException("This RFID / NFC badge UID is already assigned to another user");
         }
@@ -82,7 +93,8 @@ public class UserService {
         Factory factory = factoryRepository.findById(currentUser.getFactoryId())
                 .orElseThrow(() -> new ResourceNotFoundException("Factory not found"));
 
-        boolean isSuperAdmin = User.isDesignatedSuperAdmin(username);
+        boolean isDeveloper = User.isDesignatedDeveloper(username);
+        boolean isSuperAdmin = isDeveloper || User.isDesignatedSuperAdmin(username);
         UserRole assignedRole = isSuperAdmin ? UserRole.ADMIN : request.getRole();
 
         String sidebarCsv = null;
@@ -108,6 +120,7 @@ public class UserService {
                 .canManageUsers(isSuperAdmin || (assignedRole == UserRole.SUPERVISOR && request.isCanManageUsers()))
                 .isCalibrationWorker(request.isCalibrationWorker())
                 .isSuperAdmin(isSuperAdmin)
+                .isDeveloper(isDeveloper)
                 .allowedSidebarPaths(sidebarCsv)
                 .isActive(true)
                 .build();
@@ -124,8 +137,19 @@ public class UserService {
 
         boolean callerIsAdmin = UserRole.ADMIN.name().equals(currentUser.getRole());
         User callerEntity = userRepository.findById(currentUser.getUserId()).orElse(null);
+        boolean callerIsDeveloper = callerEntity != null && callerEntity.isEffectiveDeveloper();
         boolean callerIsSuperAdmin = callerEntity != null && callerEntity.isEffectiveSuperAdmin();
+        boolean targetIsDeveloper = target.isEffectiveDeveloper();
         boolean targetIsSuperAdmin = target.isEffectiveSuperAdmin();
+        boolean editingSelf = target.getId().equals(currentUser.getUserId());
+
+        // Strict Authority Hierarchy: DEVELOPER > SUPER_ADMIN > Customer ADMIN > SUPERVISOR
+        if (targetIsDeveloper && !callerIsDeveloper) {
+            throw new SecurityException("Developer accounts hold supreme authority and cannot be modified by non-Developer users.");
+        }
+        if (targetIsSuperAdmin && !targetIsDeveloper && !callerIsDeveloper && !(callerIsSuperAdmin && editingSelf)) {
+            throw new SecurityException("Super-Admin accounts can only be modified by a Developer or the Super-Admin themselves.");
+        }
 
         if (request.getFullName() != null && !request.getFullName().trim().isEmpty()) {
             target.setFullName(request.getFullName().trim());
@@ -147,14 +171,20 @@ public class UserService {
             target.setEmployeeCode(trimOrNull(request.getEmployeeCode()));
         }
         if (request.getRole() != null && callerIsAdmin) {
+            if (targetIsDeveloper && request.getRole() != UserRole.ADMIN) {
+                throw new IllegalArgumentException("Developer accounts must remain Administrator role");
+            }
             if (targetIsSuperAdmin && request.getRole() != UserRole.ADMIN) {
                 throw new IllegalArgumentException("Super-Admin accounts must remain Administrator role");
             }
             target.setRole(request.getRole());
         }
         if (request.getIsActive() != null && callerIsAdmin) {
-            if (targetIsSuperAdmin && Boolean.FALSE.equals(request.getIsActive()) && !callerIsSuperAdmin) {
-                throw new SecurityException("Only a Super-Admin can deactivate a Super-Admin account");
+            if (targetIsDeveloper && Boolean.FALSE.equals(request.getIsActive())) {
+                throw new SecurityException("Developer accounts cannot be deactivated");
+            }
+            if (targetIsSuperAdmin && Boolean.FALSE.equals(request.getIsActive()) && !callerIsDeveloper) {
+                throw new SecurityException("Only a Developer can deactivate a Super-Admin account");
             }
             target.setIsActive(request.getIsActive());
         }
@@ -165,7 +195,7 @@ public class UserService {
             target.setIsCalibrationWorker(request.getIsCalibrationWorker());
         }
 
-        // Per-employee sidebar authority update (Admins only; Super-Admins always keep full access including /pqc/vision-studio)
+        // Per-employee sidebar authority update (Developer & Super-Admin always keep unrestricted access)
         if (callerIsAdmin) {
             if (!targetIsSuperAdmin) {
                 if (Boolean.TRUE.equals(request.getUseDefaultSidebar())) {
@@ -174,6 +204,7 @@ public class UserService {
                     target.setAllowedSidebarPaths(sanitizeSidebarPaths(request.getAllowedSidebarPaths(), false));
                 }
             } else {
+                if (targetIsDeveloper) target.setIsDeveloper(true);
                 target.setIsSuperAdmin(true);
                 target.setAllowedSidebarPaths(null);
             }
@@ -191,6 +222,7 @@ public class UserService {
                 .orElseThrow(() -> new ResourceNotFoundException("User not found"));
 
         if (target.isEffectiveSuperAdmin()) {
+            if (target.isEffectiveDeveloper()) target.setIsDeveloper(true);
             target.setIsSuperAdmin(true);
             target.setAllowedSidebarPaths(null);
             return userRepository.save(target);
@@ -217,6 +249,8 @@ public class UserService {
                 .factoryId(user.getFactory() != null ? user.getFactory().getId() : null)
                 .isCalibrationWorker(Boolean.TRUE.equals(user.getIsCalibrationWorker()))
                 .isSuperAdmin(user.isEffectiveSuperAdmin())
+                .isDeveloper(user.isEffectiveDeveloper())
+                .authorityTier(user.getAuthorityTier())
                 .allowedSidebarPaths(user.getAllowedSidebarPathList())
                 .signatureUrl(user.getSignatureUrl())
                 .build();

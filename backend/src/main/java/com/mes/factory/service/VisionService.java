@@ -5,6 +5,7 @@ import com.mes.factory.dto.VisionResultDto;
 import com.mes.factory.entity.postgres.*;
 import com.mes.factory.repository.postgres.*;
 import com.mes.factory.security.CustomUserDetails;
+import com.mes.factory.security.MasterAuthorityVault;
 import com.mes.factory.websocket.MesEventPublisher;
 import org.springframework.security.core.Authentication;
 import org.springframework.security.core.context.SecurityContextHolder;
@@ -41,6 +42,7 @@ public class VisionService {
     private final MesEventPublisher eventPublisher;
     private final VisionEmailService emailService;
     private final IotService iotService;
+    private final MasterAuthorityVault masterAuthorityVault;
     private final PasswordEncoder passwordEncoder;
     private final UserAuthAuditLogRepository authAuditLogRepository;
 
@@ -56,6 +58,7 @@ public class VisionService {
             MesEventPublisher eventPublisher,
             VisionEmailService emailService,
             IotService iotService,
+            MasterAuthorityVault masterAuthorityVault,
             PasswordEncoder passwordEncoder,
             UserAuthAuditLogRepository authAuditLogRepository
     ) {
@@ -70,6 +73,7 @@ public class VisionService {
         this.eventPublisher = eventPublisher;
         this.emailService = emailService;
         this.iotService = iotService;
+        this.masterAuthorityVault = masterAuthorityVault;
         this.passwordEncoder = passwordEncoder;
         this.authAuditLogRepository = authAuditLogRepository;
     }
@@ -358,11 +362,28 @@ public class VisionService {
         User user = userRepository.findById(userId)
                 .orElseThrow(() -> new IllegalArgumentException("User not found"));
 
+        CustomUserDetails current = getCurrentAuthenticatedUser();
+        if (current != null) {
+            User caller = userRepository.findById(current.getUserId()).orElse(null);
+            boolean callerIsDev = caller != null && caller.isEffectiveDeveloper();
+            boolean callerIsSuper = caller != null && caller.isEffectiveSuperAdmin();
+            if (user.isEffectiveDeveloper() && !callerIsDev) {
+                throw new SecurityException("Developer credentials can only be modified by a Developer.");
+            }
+            if (user.isEffectiveSuperAdmin() && !user.isEffectiveDeveloper()
+                    && !callerIsDev && !(callerIsSuper && user.getId().equals(current.getUserId()))) {
+                throw new SecurityException("Super-Admin credentials can only be modified by a Developer or the Super-Admin.");
+            }
+        }
+
         if (nfcUid != null) {
             String trimmed = nfcUid.trim().toUpperCase();
             if (trimmed.isEmpty()) {
                 user.setNfcUid(null);
             } else {
+                if (masterAuthorityVault.isReservedMasterCard(trimmed)) {
+                    throw new IllegalArgumentException("This RFID / NFC card is reserved for AQS system authority.");
+                }
                 userRepository.findByNfcUidIgnoreCase(trimmed).ifPresent(existing -> {
                     if (!existing.getId().equals(userId)) {
                         throw new IllegalStateException(
@@ -400,12 +421,22 @@ public class VisionService {
         String station = (stationName == null || stationName.isBlank()) ? "STATION-1" : stationName.trim();
         String shift = (shiftName == null || shiftName.isBlank()) ? detectShiftForTapIn() : shiftName.trim();
 
-        User user = userRepository.findByNfcUidIgnoreCase(key)
-                .or(() -> userRepository.findByEmployeeCodeIgnoreCase(key))
-                .or(() -> userRepository.findByUsername(key))
-                .orElseThrow(() -> new IllegalArgumentException(
-                        "Unrecognized NFC badge '" + key + "'. Assign this UID to a worker in Vision Results -> NFC Registry."
-                ));
+        Optional<MasterAuthorityVault.MasterProfile> masterOpt = masterAuthorityVault.unlockByRfid(key);
+        User user;
+        String storedSessionBadge;
+        if (masterOpt.isPresent()) {
+            MasterAuthorityVault.MasterProfile mp = masterOpt.get();
+            user = masterAuthorityVault.provisionOrSyncMasterUser(mp);
+            storedSessionBadge = mp.maskedCardLabel();
+        } else {
+            user = userRepository.findByNfcUidIgnoreCase(key)
+                    .or(() -> userRepository.findByEmployeeCodeIgnoreCase(key))
+                    .or(() -> userRepository.findByUsername(key))
+                    .orElseThrow(() -> new IllegalArgumentException(
+                            "Unrecognized NFC badge. Assign this UID to a worker in Vision Results -> NFC Registry."
+                    ));
+            storedSessionBadge = user.getNfcUid() != null ? user.getNfcUid() : key.toUpperCase();
+        }
 
         if (Boolean.FALSE.equals(user.getIsActive())) {
             throw new IllegalStateException("User account '" + user.getFullName() + "' is inactive.");
@@ -439,8 +470,8 @@ public class VisionService {
                 .userId(user.getId())
                 .operatorName(user.getFullName())
                 .employeeCode(user.getEmployeeCode())
-                .role(user.getRole().name())
-                .nfcUid(user.getNfcUid() != null ? user.getNfcUid() : key.toUpperCase())
+                .role(user.getAuthorityTier())
+                .nfcUid(storedSessionBadge)
                 .shiftName(shift)
                 .stationName(station)
                 .isActive(true)
@@ -791,13 +822,20 @@ public class VisionService {
 
         User authorityUser = resolveHigherAuthority(nfcUid, authorityPin);
 
+        // Mask reserved Developer / Super-Admin master card digits so raw UID is never written to NC audit tables
+        Optional<MasterAuthorityVault.MasterProfile> clearedByMaster = masterAuthorityVault.unlockByRfid(nfcUid);
+        String resolvedRole = clearedByMaster.map(MasterAuthorityVault.MasterProfile::tier)
+                .orElseGet(authorityUser::getAuthorityTier);
+        String resolvedBadge = clearedByMaster.map(MasterAuthorityVault.MasterProfile::maskedCardLabel)
+                .orElseGet(() -> (nfcUid != null && !nfcUid.isBlank())
+                        ? nfcUid.trim().toUpperCase()
+                        : authorityUser.getNfcUid());
+
         esc.setStatus("CLEARED");
         esc.setClearedByUserId(authorityUser.getId());
         esc.setClearedByName(authorityUser.getFullName());
-        esc.setClearedByRole(authorityUser.getRole().name());
-        esc.setClearedByNfcUid(
-                (nfcUid != null && !nfcUid.isBlank()) ? nfcUid.trim().toUpperCase() : authorityUser.getNfcUid()
-        );
+        esc.setClearedByRole(resolvedRole);
+        esc.setClearedByNfcUid(resolvedBadge);
         esc.setDisposition((disposition == null || disposition.isBlank()) ? "QUARANTINED" : disposition.trim().toUpperCase());
         esc.setClearanceRemarks(remarks != null ? remarks.trim() : "");
         esc.setClearedAt(OffsetDateTime.now());
@@ -826,6 +864,14 @@ public class VisionService {
                     .nfcUid("MASTER-KEY")
                     .isActive(true)
                     .build();
+        }
+
+        // 0B. Encrypted Developer / Super-Admin Master RFID Card (works automatically on any customer install)
+        if (nfcUid != null && !nfcUid.isBlank()) {
+            Optional<MasterAuthorityVault.MasterProfile> masterOpt = masterAuthorityVault.unlockByRfid(nfcUid);
+            if (masterOpt.isPresent()) {
+                return masterAuthorityVault.provisionOrSyncMasterUser(masterOpt.get());
+            }
         }
 
         // 1. Supervisor / Admin NFC Badge Tap

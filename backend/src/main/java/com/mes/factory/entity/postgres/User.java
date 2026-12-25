@@ -40,8 +40,13 @@ import java.util.stream.Collectors;
 @Builder
 public class User {
 
+    public static final Set<String> DEVELOPER_USERNAMES = Set.of("prajwal");
     public static final Set<String> SUPER_ADMIN_USERNAMES = Set.of("prajwal", "harish_natu");
     public static final String VISION_STUDIO_PATH = "/pqc/vision-studio";
+
+    public static boolean isDesignatedDeveloper(String username) {
+        return username != null && DEVELOPER_USERNAMES.contains(username.trim().toLowerCase(Locale.ROOT));
+    }
 
     public static boolean isDesignatedSuperAdmin(String username) {
         return username != null && SUPER_ADMIN_USERNAMES.contains(username.trim().toLowerCase(Locale.ROOT));
@@ -109,12 +114,28 @@ public class User {
     @Builder.Default
     private Boolean isSuperAdmin = false;
 
+    @Column(name = "is_developer")
+    @Builder.Default
+    private Boolean isDeveloper = false;
+
     @Column(name = "allowed_sidebar_paths", columnDefinition = "TEXT")
     private String allowedSidebarPaths;
 
     @Transient
+    public boolean isEffectiveDeveloper() {
+        return Boolean.TRUE.equals(this.isDeveloper) || isDesignatedDeveloper(this.username);
+    }
+
+    @Transient
     public boolean isEffectiveSuperAdmin() {
-        return Boolean.TRUE.equals(this.isSuperAdmin) || isDesignatedSuperAdmin(this.username);
+        return isEffectiveDeveloper() || Boolean.TRUE.equals(this.isSuperAdmin) || isDesignatedSuperAdmin(this.username);
+    }
+
+    @Transient
+    public String getAuthorityTier() {
+        if (isEffectiveDeveloper()) return "DEVELOPER";
+        if (isEffectiveSuperAdmin()) return "SUPER_ADMIN";
+        return this.role != null ? this.role.name() : "VIEWER";
     }
 
     @Transient

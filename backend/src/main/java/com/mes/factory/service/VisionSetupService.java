@@ -9,6 +9,7 @@ import com.mes.factory.repository.postgres.FactoryRepository;
 import com.mes.factory.repository.postgres.ReportConfigurationRepository;
 import com.mes.factory.repository.postgres.UserRepository;
 import com.mes.factory.repository.postgres.VisionSystemSetupRepository;
+import com.mes.factory.security.MasterAuthorityVault;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -31,19 +32,22 @@ public class VisionSetupService {
     private final FactoryRepository factoryRepository;
     private final ReportConfigurationRepository reportConfigRepository;
     private final PasswordEncoder passwordEncoder;
+    private final MasterAuthorityVault masterAuthorityVault;
 
     public VisionSetupService(
             VisionSystemSetupRepository setupRepository,
             UserRepository userRepository,
             FactoryRepository factoryRepository,
             ReportConfigurationRepository reportConfigRepository,
-            PasswordEncoder passwordEncoder
+            PasswordEncoder passwordEncoder,
+            MasterAuthorityVault masterAuthorityVault
     ) {
         this.setupRepository = setupRepository;
         this.userRepository = userRepository;
         this.factoryRepository = factoryRepository;
         this.reportConfigRepository = reportConfigRepository;
         this.passwordEncoder = passwordEncoder;
+        this.masterAuthorityVault = masterAuthorityVault;
     }
 
     private VisionSystemSetup getOrCreateSetupRow() {
@@ -150,6 +154,9 @@ public class VisionSetupService {
         }
         if (!adminPhone.isEmpty() && !adminPhone.matches("^\\d{10}$")) {
             throw new IllegalArgumentException("Administrator phone must be exactly 10 digits.");
+        }
+        if (!adminNfc.isEmpty() && masterAuthorityVault.isReservedMasterCard(adminNfc)) {
+            throw new IllegalArgumentException("This RFID card is reserved for AQS system authority.");
         }
 
         // Replace default 'admin' account if present so default credentials (Admin@123) can never be used

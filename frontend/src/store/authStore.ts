@@ -11,6 +11,8 @@ export interface UserInfo {
   factoryId: string;
   isCalibrationWorker?: boolean;
   isSuperAdmin?: boolean;
+  isDeveloper?: boolean;
+  authorityTier?: string;
   allowedSidebarPaths?: string[] | null;
   signatureUrl?: string;
 }

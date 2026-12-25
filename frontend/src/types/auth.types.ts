@@ -22,6 +22,9 @@ export interface UserInfo {
   isCalibrationWorker?: boolean;
   isSuperAdmin?: boolean;
   superAdmin?: boolean;
+  isDeveloper?: boolean;
+  developer?: boolean;
+  authorityTier?: string;
   allowedSidebarPaths?: string[] | null;
   signatureUrl?: string;
 }

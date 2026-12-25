@@ -6,7 +6,7 @@ import { useNotificationStore } from '@/store/notificationStore';
 import { useWebSocket } from '@/websocket/useWebSocket';
 import { badgeToggleApi, logoutApi } from '@/api/auth.api';
 import { getCurrentUserApi } from '@/api/users.api';
-import { canAccessSidebarPath, isSuperAdminUser } from '@/lib/sidebarPermissions';
+import { canAccessSidebarPath, isSuperAdminUser, isDeveloperUser, getAuthorityLabel } from '@/lib/sidebarPermissions';
 import { startCameraEngine, stopCameraEngine, resetCameraEngine, recordStationResetApi } from '@/api/vision.api';
 import {
   AlertTriangle,
@@ -106,10 +106,11 @@ export default function AppLayout() {
 
   const unreadCount = notifications.filter(n => !n.isRead).length;
   const userRole = user?.role || 'VIEWER';
+  const isDeveloper = isDeveloperUser(user);
   const isSuperAdmin = isSuperAdminUser(user);
-  const isShopFloorOperator = userRole === 'WORKER' || userRole === 'QUALITY_INSPECTOR';
+  const isShopFloorOperator = !isDeveloper && !isSuperAdmin && (userRole === 'WORKER' || userRole === 'QUALITY_INSPECTOR');
 
-  // Keep current user's sidebar permissions & Super-Admin status live-synced with DB on load
+  // Keep current user's sidebar permissions & Developer/Super-Admin status live-synced with DB on load
   useEffect(() => {
     if (!user?.id) return;
     let active = true;
@@ -122,6 +123,8 @@ export default function AppLayout() {
           email: u.email ?? null,
           role: u.role,
           isSuperAdmin: Boolean(u.isSuperAdmin || u.superAdmin),
+          isDeveloper: Boolean(u.isDeveloper || u.developer || u.authorityTier === 'DEVELOPER'),
+          authorityTier: u.authorityTier,
           allowedSidebarPaths: u.allowedSidebarPaths ?? null,
           signatureUrl: u.signatureUrl,
         });
@@ -204,6 +207,8 @@ export default function AppLayout() {
                     factoryId: u.factoryId,
                     isCalibrationWorker: u.calibrationWorker || u.isCalibrationWorker || false,
                     isSuperAdmin: Boolean(u.isSuperAdmin || u.superAdmin),
+                    isDeveloper: Boolean(u.isDeveloper || u.developer || u.authorityTier === 'DEVELOPER'),
+                    authorityTier: u.authorityTier,
                     allowedSidebarPaths: u.allowedSidebarPaths ?? null,
                     signatureUrl: u.signatureUrl,
                   },
@@ -355,8 +360,16 @@ export default function AppLayout() {
               <div style={{ fontSize: 13, fontWeight: 500, color: 'var(--charcoal)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
                 {user?.fullName}
               </div>
-              <div style={{ fontSize: 10, color: isSuperAdmin ? 'var(--copper-bronze)' : 'var(--ash)', fontWeight: isSuperAdmin ? 700 : 400, textTransform: 'uppercase', letterSpacing: '0.05em' }}>
-                {isSuperAdmin ? 'SUPER ADMIN' : user?.role?.replace('_', ' ')}
+              <div
+                style={{
+                  fontSize: 10,
+                  color: isDeveloper ? '#8A6326' : isSuperAdmin ? 'var(--copper-bronze)' : 'var(--ash)',
+                  fontWeight: isDeveloper || isSuperAdmin ? 700 : 400,
+                  textTransform: 'uppercase',
+                  letterSpacing: '0.06em',
+                }}
+              >
+                {getAuthorityLabel(user)}
               </div>
             </div>
             {isShopFloorOperator ? (
@@ -542,13 +555,22 @@ export default function AppLayout() {
               )}
             </div>
 
-            {/* Role Badge */}
-            <span className="badge" style={{
-              background: 'rgba(105, 64, 60, 0.08)',
-              color: 'var(--copper-bronze)',
-              fontSize: 10,
-            }}>
-              {user?.role?.replace('_', ' ')}
+            {/* Role / Authority Badge */}
+            <span
+              className="badge"
+              style={{
+                background: isDeveloper
+                  ? '#1C1A18'
+                  : isSuperAdmin
+                  ? 'rgba(105, 64, 60, 0.14)'
+                  : 'rgba(105, 64, 60, 0.08)',
+                color: isDeveloper ? '#E5C07B' : 'var(--copper-bronze)',
+                border: isDeveloper ? '1px solid rgba(229, 192, 123, 0.45)' : 'none',
+                fontSize: 10,
+                letterSpacing: '0.06em',
+              }}
+            >
+              {getAuthorityLabel(user)}
             </span>
           </div>
         </header>
