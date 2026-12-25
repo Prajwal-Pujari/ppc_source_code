@@ -1,22 +1,34 @@
 package com.mes.factory.service;
 
+import com.fasterxml.jackson.core.JsonGenerator;
+import com.fasterxml.jackson.core.JsonParser;
+import com.fasterxml.jackson.core.JsonToken;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.mes.factory.entity.postgres.VisionBackupSettings;
+import com.mes.factory.entity.postgres.VisionDispatchScan;
 import com.mes.factory.entity.postgres.VisionInspectionCheckpoint;
 import com.mes.factory.entity.postgres.VisionInspectionResult;
 import com.mes.factory.entity.postgres.VisionNcEscalation;
 import com.mes.factory.entity.postgres.VisionNfcShiftSession;
 import com.mes.factory.repository.postgres.VisionBackupSettingsRepository;
+import com.mes.factory.repository.postgres.VisionDispatchScanRepository;
 import com.mes.factory.repository.postgres.VisionInspectionResultRepository;
 import com.mes.factory.repository.postgres.VisionNcEscalationRepository;
 import com.mes.factory.repository.postgres.VisionNfcShiftSessionRepository;
+import jakarta.persistence.EntityManager;
+import jakarta.persistence.PersistenceContext;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.beans.factory.annotation.Value;
+import org.springframework.data.domain.Page;
+import org.springframework.data.domain.PageRequest;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionTemplate;
 
 import java.io.*;
 import java.nio.charset.StandardCharsets;
@@ -27,6 +39,7 @@ import java.time.ZoneId;
 import java.time.ZonedDateTime;
 import java.time.format.DateTimeFormatter;
 import java.util.*;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
 import java.util.zip.GZIPInputStream;
@@ -39,28 +52,45 @@ public class VisionArchiveService {
     private static final ZoneId IST = ZoneId.of("Asia/Kolkata");
     private static final DateTimeFormatter TS_FMT = DateTimeFormatter.ofPattern("yyyy-MM-dd_HHmmss");
 
+    private static final int EXPORT_PAGE_SIZE = 1000;
+    private static final int PRUNE_BATCH_SIZE = 1000;
+    private static final int RESTORE_BATCH_SIZE = 250;
+    private static final int MAX_FAILED_ID_MAP_SIZE = 250_000;
+
     private final VisionInspectionResultRepository resultRepository;
     private final VisionNcEscalationRepository escalationRepository;
     private final VisionNfcShiftSessionRepository shiftSessionRepository;
+    private final VisionDispatchScanRepository dispatchScanRepository;
     private final VisionBackupSettingsRepository backupSettingsRepository;
     private final ObjectMapper objectMapper;
+    private final TransactionTemplate txTemplate;
     private final Path defaultBackupRoot;
     private final String hostBackupDir;
+
+    private final AtomicBoolean backupInProgress = new AtomicBoolean(false);
+    private final AtomicBoolean rotationInProgress = new AtomicBoolean(false);
+
+    @PersistenceContext(unitName = "postgres")
+    private EntityManager postgresEntityManager;
 
     public VisionArchiveService(
             VisionInspectionResultRepository resultRepository,
             VisionNcEscalationRepository escalationRepository,
             VisionNfcShiftSessionRepository shiftSessionRepository,
+            VisionDispatchScanRepository dispatchScanRepository,
             VisionBackupSettingsRepository backupSettingsRepository,
             ObjectMapper objectMapper,
+            @Qualifier("postgresTransactionManager") PlatformTransactionManager postgresTxManager,
             @Value("${vision.backup.dir:/var/backups/ppc-vision}") String backupDir,
             @Value("${HOST_VISION_BACKUP_DIR:./backups/vision-archive}") String hostBackupDir
     ) {
         this.resultRepository = resultRepository;
         this.escalationRepository = escalationRepository;
         this.shiftSessionRepository = shiftSessionRepository;
+        this.dispatchScanRepository = dispatchScanRepository;
         this.backupSettingsRepository = backupSettingsRepository;
         this.objectMapper = objectMapper;
+        this.txTemplate = new TransactionTemplate(postgresTxManager);
         this.defaultBackupRoot = Paths.get(backupDir).toAbsolutePath().normalize();
         this.hostBackupDir = (hostBackupDir != null && !hostBackupDir.isBlank())
                 ? hostBackupDir.trim()
@@ -134,7 +164,7 @@ public class VisionArchiveService {
                 : hostBackupDir.replaceAll("[/\\\\]+$", "") + "/" + relSub;
         out.put("hostTargetPath", hostFull);
         out.put("hostMountHint", hostBackupDir + " -> " + defaultBackupRoot);
-        out.put("schedule", "Daily at 02:00 AM IST + On-Demand");
+        out.put("schedule", "Daily at 02:00 AM IST + Monthly Cold Rotation + On-Demand");
         out.put("updatedAt", cfg.getUpdatedAt() != null ? cfg.getUpdatedAt().toString() : null);
         return out;
     }
@@ -171,12 +201,10 @@ public class VisionArchiveService {
             cfg.setRetentionDays(days);
         }
 
-        // Ensure at least one output format is enabled
         if (!Boolean.TRUE.equals(cfg.getIncludeCsv()) && !Boolean.TRUE.equals(cfg.getIncludeJsonGz())) {
             cfg.setIncludeJsonGz(Boolean.TRUE);
         }
 
-        // Verify the directory can be created and is writable
         Path target = getActiveTargetFolder(cfg);
         Files.createDirectories(target);
         if (!Files.isWritable(target)) {
@@ -255,7 +283,7 @@ public class VisionArchiveService {
 
     /**
      * Automated daily backup every night at 02:00 AM IST.
-     * Exports compressed GZIP JSON + CSV + SHA-256 tamper-proof manifest into YYYY/MM/ folders.
+     * Streams compressed GZIP JSON + CSV + SHA-256 tamper-proof manifest into YYYY/MM/ folders.
      */
     @Scheduled(cron = "0 0 2 * * *", zone = "Asia/Kolkata")
     public void scheduledDailyBackup() {
@@ -266,89 +294,231 @@ public class VisionArchiveService {
                 return;
             }
             Map<String, Object> summary = runBackupNow("SCHEDULED_DAILY");
-            log.info("Daily vision backup completed: {}", summary.get("archiveFile"));
+            log.info("Daily vision backup completed: {} ({} inspections)",
+                    summary.get("archiveFile"), summary.get("inspectionsCount"));
         } catch (Exception e) {
             log.error("Scheduled daily vision backup failed: {}", e.getMessage(), e);
         }
     }
 
+    /**
+     * 1M+ Scale Zero-OOM Streaming Backup:
+     * Streams inspections, NC escalations, shift sessions, and dispatch scans in 1,000-row pages
+     * directly into GZIP JSON & CSV temp files, then atomically renames to final path so power loss
+     * never creates half-written corrupt backup archives.
+     */
     public Map<String, Object> runBackupNow(String trigger) throws IOException {
-        VisionBackupSettings cfg = getOrCreateSettings();
-        Path backupRoot = getConfiguredRoot(cfg);
-        Path targetBase = getActiveTargetFolder(cfg);
+        if (!backupInProgress.compareAndSet(false, true)) {
+            throw new IllegalStateException("A backup is already in progress. Please wait for it to finish.");
+        }
 
-        ZonedDateTime now = ZonedDateTime.now(IST);
-        Path monthDir = targetBase
-                .resolve(String.valueOf(now.getYear()))
-                .resolve(String.format("%02d", now.getMonthValue()));
-        Files.createDirectories(monthDir);
+        Path gzTmp = null;
+        Path csvTmp = null;
+        try {
+            VisionBackupSettings cfg = getOrCreateSettings();
+            Path backupRoot = getConfiguredRoot(cfg);
+            Path targetBase = getActiveTargetFolder(cfg);
 
-        List<VisionInspectionResult> results = resultRepository.findAllByOrderByCreatedAtDesc();
-        List<VisionNcEscalation> escalations = escalationRepository.findAllByOrderByEscalatedAtDesc();
-        List<VisionNfcShiftSession> sessions = shiftSessionRepository.findTop100ByOrderByTappedInAtDesc();
+            ZonedDateTime now = ZonedDateTime.now(IST);
+            Path monthDir = targetBase
+                    .resolve(String.valueOf(now.getYear()))
+                    .resolve(String.format("%02d", now.getMonthValue()));
+            Files.createDirectories(monthDir);
 
-        String prefix = sanitizeSegment(cfg.getFilePrefix());
-        if (prefix.isEmpty()) prefix = "vision_backup";
-        String stamp = now.format(TS_FMT);
-        String gzName = prefix + "_" + stamp + ".json.gz";
-        String csvName = prefix + "_" + stamp + ".csv";
+            String prefix = sanitizeSegment(cfg.getFilePrefix());
+            if (prefix.isEmpty()) prefix = "vision_backup";
+            String stamp = now.format(TS_FMT);
+            String gzName = prefix + "_" + stamp + ".json.gz";
+            String csvName = prefix + "_" + stamp + ".csv";
 
-        Path gzPath = monthDir.resolve(gzName);
-        Path csvPath = monthDir.resolve(csvName);
+            Path gzPath = monthDir.resolve(gzName);
+            Path csvPath = monthDir.resolve(csvName);
+            gzTmp = monthDir.resolve(gzName + ".tmp");
+            csvTmp = monthDir.resolve(csvName + ".tmp");
 
-        boolean writeGz = Boolean.TRUE.equals(cfg.getIncludeJsonGz());
-        boolean writeCsv = Boolean.TRUE.equals(cfg.getIncludeCsv());
-        if (!writeGz && !writeCsv) writeGz = true;
+            boolean writeGz = Boolean.TRUE.equals(cfg.getIncludeJsonGz());
+            boolean writeCsv = Boolean.TRUE.equals(cfg.getIncludeCsv());
+            if (!writeGz && !writeCsv) writeGz = true;
 
-        String gzHash = null;
-        long primarySize = 0;
+            long totalInspectionsExpected = resultRepository.count();
+            long totalEscalationsExpected = escalationRepository.count();
+            long totalSessionsExpected = shiftSessionRepository.count();
+            long totalDispatchExpected = dispatchScanRepository.count();
 
-        if (writeGz) {
-            Map<String, Object> payload = new LinkedHashMap<>();
-            payload.put("exportedAtIst", now.toString());
-            payload.put("trigger", trigger);
-            payload.put("folderLabel", cfg.getFolderLabel());
-            payload.put("inspectionsCount", results.size());
-            payload.put("ncEscalationsCount", escalations.size());
-            payload.put("shiftSessionsCount", sessions.size());
-            payload.put("inspections", results);
-            payload.put("ncEscalations", escalations);
-            payload.put("shiftSessions", sessions);
+            long inspectionsExported = 0;
+            long escalationsExported = 0;
+            long sessionsExported = 0;
+            long dispatchExported = 0;
 
-            byte[] jsonBytes = objectMapper.writeValueAsBytes(payload);
-            try (OutputStream fos = Files.newOutputStream(gzPath);
-                 GZIPOutputStream gzos = new GZIPOutputStream(fos)) {
-                gzos.write(jsonBytes);
+            BufferedWriter csvWriter = null;
+            GZIPOutputStream gzos = null;
+            JsonGenerator gen = null;
+
+            try {
+                if (writeCsv) {
+                    csvWriter = Files.newBufferedWriter(csvTmp, StandardCharsets.UTF_8);
+                    csvWriter.write("InspectedAt,PartId,DataMatrix,ScanAttempt,IsRepeatNc,PriorNcCode,Operator,Shift,OverallResult,DefectsFound\n");
+                }
+                if (writeGz) {
+                    OutputStream fos = new BufferedOutputStream(Files.newOutputStream(gzTmp), 65536);
+                    gzos = new GZIPOutputStream(fos, 65536);
+                    gen = objectMapper.getFactory().createGenerator(gzos);
+                    gen.setCodec(objectMapper);
+                    gen.configure(JsonGenerator.Feature.AUTO_CLOSE_TARGET, false);
+
+                    gen.writeStartObject();
+                    gen.writeStringField("exportedAtIst", now.toString());
+                    gen.writeStringField("trigger", trigger);
+                    gen.writeStringField("folderLabel", cfg.getFolderLabel() != null ? cfg.getFolderLabel() : "");
+                    gen.writeNumberField("inspectionsCount", totalInspectionsExpected);
+                    gen.writeNumberField("ncEscalationsCount", totalEscalationsExpected);
+                    gen.writeNumberField("shiftSessionsCount", totalSessionsExpected);
+                    gen.writeNumberField("dispatchScansCount", totalDispatchExpected);
+                    gen.writeArrayFieldStart("inspections");
+                }
+
+                // 1. Stream Inspections (single paged scan feeds both GZIP JSON and CSV simultaneously)
+                int pageIdx = 0;
+                while (true) {
+                    Page<VisionInspectionResult> page = resultRepository.findAllByOrderByCreatedAtDesc(
+                            PageRequest.of(pageIdx, EXPORT_PAGE_SIZE)
+                    );
+                    List<VisionInspectionResult> rows = page.getContent();
+                    if (rows.isEmpty()) break;
+
+                    for (VisionInspectionResult r : rows) {
+                        if (gen != null) {
+                            gen.writeObject(r);
+                        }
+                        if (csvWriter != null) {
+                            writeInspectionCsvRow(csvWriter, r);
+                        }
+                        inspectionsExported++;
+                    }
+                    if (!page.hasNext()) break;
+                    pageIdx++;
+                }
+
+                if (gen != null) {
+                    gen.writeEndArray();
+
+                    // 2. Stream NC Escalations in pages
+                    gen.writeArrayFieldStart("ncEscalations");
+                    pageIdx = 0;
+                    while (true) {
+                        Page<VisionNcEscalation> page = escalationRepository.findAllByOrderByEscalatedAtDesc(
+                                PageRequest.of(pageIdx, EXPORT_PAGE_SIZE)
+                        );
+                        List<VisionNcEscalation> rows = page.getContent();
+                        if (rows.isEmpty()) break;
+                        for (VisionNcEscalation nc : rows) {
+                            gen.writeObject(nc);
+                            escalationsExported++;
+                        }
+                        if (!page.hasNext()) break;
+                        pageIdx++;
+                    }
+                    gen.writeEndArray();
+
+                    // 3. Stream Shift Sessions in pages
+                    gen.writeArrayFieldStart("shiftSessions");
+                    pageIdx = 0;
+                    while (true) {
+                        Page<VisionNfcShiftSession> page = shiftSessionRepository.findAllByOrderByTappedInAtDesc(
+                                PageRequest.of(pageIdx, EXPORT_PAGE_SIZE)
+                        );
+                        List<VisionNfcShiftSession> rows = page.getContent();
+                        if (rows.isEmpty()) break;
+                        for (VisionNfcShiftSession s : rows) {
+                            gen.writeObject(s);
+                            sessionsExported++;
+                        }
+                        if (!page.hasNext()) break;
+                        pageIdx++;
+                    }
+                    gen.writeEndArray();
+
+                    // 4. Stream Dispatch Gate Audit Scans in pages
+                    gen.writeArrayFieldStart("dispatchScans");
+                    pageIdx = 0;
+                    while (true) {
+                        Page<VisionDispatchScan> page = dispatchScanRepository.findAllByOrderByScannedAtDesc(
+                                PageRequest.of(pageIdx, EXPORT_PAGE_SIZE)
+                        );
+                        List<VisionDispatchScan> rows = page.getContent();
+                        if (rows.isEmpty()) break;
+                        for (VisionDispatchScan d : rows) {
+                            gen.writeObject(d);
+                            dispatchExported++;
+                        }
+                        if (!page.hasNext()) break;
+                        pageIdx++;
+                    }
+                    gen.writeEndArray();
+
+                    gen.writeEndObject();
+                    gen.flush();
+                    gen.close();
+                    gen = null;
+                    gzos.finish();
+                    gzos.close();
+                    gzos = null;
+                }
+
+                if (csvWriter != null) {
+                    csvWriter.flush();
+                    csvWriter.close();
+                    csvWriter = null;
+                }
+            } finally {
+                if (gen != null) try { gen.close(); } catch (Exception ignored) {}
+                if (gzos != null) try { gzos.close(); } catch (Exception ignored) {}
+                if (csvWriter != null) try { csvWriter.close(); } catch (Exception ignored) {}
             }
-            gzHash = sha256Hex(gzPath);
-            primarySize = Files.size(gzPath);
-            appendManifest(monthDir, gzName, gzHash);
-        }
 
-        String csvHash = null;
-        if (writeCsv) {
-            writeInspectionsCsv(csvPath, results);
-            csvHash = sha256Hex(csvPath);
-            if (primarySize == 0) primarySize = Files.size(csvPath);
-            appendManifest(monthDir, csvName, csvHash);
-        }
+            // Atomically move finished temp files into final paths (power-loss safe)
+            String gzHash = null;
+            long primarySize = 0;
+            if (writeGz) {
+                moveAtomically(gzTmp, gzPath);
+                gzTmp = null;
+                gzHash = sha256Hex(gzPath);
+                primarySize = Files.size(gzPath);
+                appendManifest(monthDir, gzName, gzHash);
+            }
 
-        Map<String, Object> out = new LinkedHashMap<>();
-        out.put("backupDir", targetBase.toString());
-        out.put("archiveFile", writeGz ? backupRoot.relativize(gzPath).toString().replace("\\", "/") : null);
-        out.put("csvFile", writeCsv ? backupRoot.relativize(csvPath).toString().replace("\\", "/") : null);
-        out.put("sha256", gzHash != null ? gzHash : csvHash);
-        out.put("sizeBytes", primarySize);
-        out.put("inspectionsCount", results.size());
-        out.put("ncEscalationsCount", escalations.size());
-        out.put("exportedAtIst", now.toString());
-        return out;
+            String csvHash = null;
+            if (writeCsv) {
+                moveAtomically(csvTmp, csvPath);
+                csvTmp = null;
+                csvHash = sha256Hex(csvPath);
+                if (primarySize == 0) primarySize = Files.size(csvPath);
+                appendManifest(monthDir, csvName, csvHash);
+            }
+
+            Map<String, Object> out = new LinkedHashMap<>();
+            out.put("backupDir", targetBase.toString());
+            out.put("archiveFile", writeGz ? backupRoot.relativize(gzPath).toString().replace("\\", "/") : null);
+            out.put("csvFile", writeCsv ? backupRoot.relativize(csvPath).toString().replace("\\", "/") : null);
+            out.put("sha256", gzHash != null ? gzHash : csvHash);
+            out.put("sizeBytes", primarySize);
+            out.put("inspectionsCount", inspectionsExported);
+            out.put("ncEscalationsCount", writeGz ? escalationsExported : totalEscalationsExpected);
+            out.put("shiftSessionsCount", writeGz ? sessionsExported : totalSessionsExpected);
+            out.put("dispatchScansCount", writeGz ? dispatchExported : totalDispatchExpected);
+            out.put("exportedAtIst", now.toString());
+            return out;
+        } finally {
+            if (gzTmp != null) try { Files.deleteIfExists(gzTmp); } catch (Exception ignored) {}
+            if (csvTmp != null) try { Files.deleteIfExists(csvTmp); } catch (Exception ignored) {}
+            backupInProgress.set(false);
+        }
     }
 
     /**
      * Automated monthly Cold-Archive Rotation on the 1st of each month at 02:30 AM IST.
      * Moves inspections older than configured retentionDays into compressed cold-archive/YYYY/*.json.gz
-     * and safely prunes them from the hot PostgreSQL table so the system never slows down over 5-10+ years.
+     * and safely prunes them from the hot PostgreSQL table in small 1,000-row batches.
      */
     @Scheduled(cron = "0 30 2 1 * *", zone = "Asia/Kolkata")
     public void scheduledMonthlyColdArchive() {
@@ -366,89 +536,125 @@ public class VisionArchiveService {
     }
 
     /**
-     * Multi-Year Cold Archive Rotation:
-     * Archives inspections older than `olderThanDays` (default 365 days) into cold-archive/YYYY/,
-     * verifies SHA-256 on disk, and safely prunes old hot rows so PostgreSQL stays fast for 10+ years.
+     * 1M+ Scale Streaming Cold Archive Rotation:
+     * Streams old inspections directly to disk in 1,000-row pages (zero OOM), verifies SHA-256,
+     * and prunes old hot rows in short 1,000-row transactions so shop-floor writes never stall.
      */
-    @Transactional
     public Map<String, Object> rotateColdArchive(int olderThanDays, boolean pruneHotTable) throws IOException {
-        int safeDays = Math.max(30, olderThanDays);
-        OffsetDateTime cutoff = OffsetDateTime.now().minusDays(safeDays);
-
-        List<VisionInspectionResult> oldResults = resultRepository.findAllByOrderByCreatedAtDesc().stream()
-                .filter(r -> {
-                    OffsetDateTime ts = r.getInspectedAt() != null ? r.getInspectedAt() : r.getCreatedAt();
-                    return ts != null && ts.isBefore(cutoff);
-                })
-                .collect(Collectors.toList());
-
-        Map<String, Object> out = new LinkedHashMap<>();
-        out.put("cutoffDate", cutoff.toString());
-        out.put("eligibleRecords", oldResults.size());
-
-        if (oldResults.isEmpty()) {
-            out.put("archived", false);
-            out.put("message", "No hot inspection records older than " + safeDays + " days to move to cold archive.");
-            return out;
+        if (!rotationInProgress.compareAndSet(false, true)) {
+            throw new IllegalStateException("Cold archive rotation is already in progress.");
         }
 
-        VisionBackupSettings cfg = getOrCreateSettings();
-        Path backupRoot = getConfiguredRoot(cfg);
-        Path targetBase = getActiveTargetFolder(cfg);
-        ZonedDateTime now = ZonedDateTime.now(IST);
-        Path coldDir = targetBase.resolve("cold-archive").resolve(String.valueOf(now.getYear()));
-        Files.createDirectories(coldDir);
+        Path gzTmp = null;
+        try {
+            int safeDays = Math.max(30, olderThanDays);
+            OffsetDateTime cutoff = OffsetDateTime.now().minusDays(safeDays);
+            long eligibleCount = resultRepository.countOlderThanCutoff(cutoff);
 
-        String gzName = "vision_cold_archive_" + now.format(TS_FMT) + ".json.gz";
-        Path gzPath = coldDir.resolve(gzName);
+            Map<String, Object> out = new LinkedHashMap<>();
+            out.put("cutoffDate", cutoff.toString());
+            out.put("eligibleRecords", eligibleCount);
 
-        Map<String, Object> bundle = new LinkedHashMap<>();
-        bundle.put("archivedAtIst", now.toString());
-        bundle.put("cutoffUtc", cutoff.toString());
-        bundle.put("recordCount", oldResults.size());
-        bundle.put("inspections", oldResults);
-
-        try (OutputStream fos = Files.newOutputStream(gzPath);
-             GZIPOutputStream gzos = new GZIPOutputStream(fos)) {
-            gzos.write(objectMapper.writeValueAsBytes(bundle));
-        }
-
-        String hash = sha256Hex(gzPath);
-        appendManifest(coldDir, gzName, hash);
-
-        int pruned = 0;
-        if (pruneHotTable && Files.exists(gzPath) && Files.size(gzPath) > 20) {
-            // Detach FK references on NC escalations so pruning old hot inspections never violates fk_vision_nc_result
-            Set<UUID> oldIds = oldResults.stream()
-                    .map(VisionInspectionResult::getId)
-                    .filter(Objects::nonNull)
-                    .collect(Collectors.toSet());
-            if (!oldIds.isEmpty()) {
-                List<VisionNcEscalation> allNcs = escalationRepository.findAllByOrderByEscalatedAtDesc();
-                for (VisionNcEscalation nc : allNcs) {
-                    if (nc.getInspectionResultId() != null && oldIds.contains(nc.getInspectionResultId())) {
-                        nc.setInspectionResultId(null);
-                        escalationRepository.save(nc);
-                    }
-                }
-                escalationRepository.flush();
+            if (eligibleCount <= 0) {
+                out.put("archived", false);
+                out.put("message", "No hot inspection records older than " + safeDays + " days to move to cold archive.");
+                return out;
             }
-            resultRepository.deleteAll(oldResults);
-            pruned = oldResults.size();
-        }
 
-        out.put("archived", true);
-        out.put("archiveFile", backupRoot.relativize(gzPath).toString().replace("\\", "/"));
-        out.put("sha256", hash);
-        out.put("prunedFromHotDb", pruned);
-        out.put("message", "Archived " + oldResults.size() + " records into cold-archive (freed " + pruned + " rows from hot DB).");
-        return out;
+            VisionBackupSettings cfg = getOrCreateSettings();
+            Path backupRoot = getConfiguredRoot(cfg);
+            Path targetBase = getActiveTargetFolder(cfg);
+            ZonedDateTime now = ZonedDateTime.now(IST);
+            Path coldDir = targetBase.resolve("cold-archive").resolve(String.valueOf(now.getYear()));
+            Files.createDirectories(coldDir);
+
+            String gzName = "vision_cold_archive_" + now.format(TS_FMT) + ".json.gz";
+            Path gzPath = coldDir.resolve(gzName);
+            gzTmp = coldDir.resolve(gzName + ".tmp");
+
+            long archivedCount = 0;
+            try (OutputStream fos = new BufferedOutputStream(Files.newOutputStream(gzTmp), 65536);
+                 GZIPOutputStream gzos = new GZIPOutputStream(fos, 65536);
+                 JsonGenerator gen = objectMapper.getFactory().createGenerator(gzos)) {
+                gen.setCodec(objectMapper);
+                gen.configure(JsonGenerator.Feature.AUTO_CLOSE_TARGET, false);
+
+                gen.writeStartObject();
+                gen.writeStringField("archivedAtIst", now.toString());
+                gen.writeStringField("cutoffUtc", cutoff.toString());
+                gen.writeNumberField("recordCount", eligibleCount);
+                gen.writeArrayFieldStart("inspections");
+
+                int pageIdx = 0;
+                while (true) {
+                    Page<VisionInspectionResult> page = resultRepository.findOlderThanCutoff(
+                            cutoff, PageRequest.of(pageIdx, EXPORT_PAGE_SIZE)
+                    );
+                    List<VisionInspectionResult> rows = page.getContent();
+                    if (rows.isEmpty()) break;
+                    for (VisionInspectionResult r : rows) {
+                        gen.writeObject(r);
+                        archivedCount++;
+                    }
+                    if (!page.hasNext()) break;
+                    pageIdx++;
+                }
+
+                gen.writeEndArray();
+                gen.writeEndObject();
+                gen.flush();
+            }
+
+            moveAtomically(gzTmp, gzPath);
+            gzTmp = null;
+
+            String hash = sha256Hex(gzPath);
+            appendManifest(coldDir, gzName, hash);
+
+            long pruned = 0;
+            if (pruneHotTable && Files.exists(gzPath) && Files.size(gzPath) > 20 && archivedCount > 0) {
+                long maxBatches = (archivedCount / PRUNE_BATCH_SIZE) + 10;
+                for (long b = 0; b < maxBatches; b++) {
+                    Integer deletedInBatch = txTemplate.execute(status -> {
+                        Page<VisionInspectionResult> batch = resultRepository.findOlderThanCutoff(
+                                cutoff, PageRequest.of(0, PRUNE_BATCH_SIZE)
+                        );
+                        List<UUID> ids = batch.getContent().stream()
+                                .map(VisionInspectionResult::getId)
+                                .filter(Objects::nonNull)
+                                .collect(Collectors.toList());
+                        if (ids.isEmpty()) {
+                            return 0;
+                        }
+                        escalationRepository.clearInspectionResultIds(ids);
+                        int del = resultRepository.deleteByIdIn(ids);
+                        postgresEntityManager.flush();
+                        postgresEntityManager.clear();
+                        return del;
+                    });
+                    if (deletedInBatch == null || deletedInBatch <= 0) {
+                        break;
+                    }
+                    pruned += deletedInBatch;
+                }
+            }
+
+            out.put("archived", true);
+            out.put("archiveFile", backupRoot.relativize(gzPath).toString().replace("\\", "/"));
+            out.put("sha256", hash);
+            out.put("prunedFromHotDb", pruned);
+            out.put("message", "Archived " + archivedCount + " records into cold-archive (freed " + pruned + " rows from hot DB).");
+            return out;
+        } finally {
+            if (gzTmp != null) try { Files.deleteIfExists(gzTmp); } catch (Exception ignored) {}
+            rotationInProgress.set(false);
+        }
     }
 
     /**
-     * On-Demand Deep Cold-Archive Search (5-10+ Year History):
-     * Streams compressed .json.gz files directly from disk/NAS without loading them into PostgreSQL.
-     * Takes a moment when searching multi-year history, while keeping daily shop-floor operations 100% lag-free.
+     * 1M+ Scale Streaming Cold-Archive Search (5-10+ Year History):
+     * Uses Jackson streaming JsonParser to inspect 1 record at a time directly from GZIP stream (< 2 MB RAM),
+     * never loading full archive JSON trees into memory.
      */
     public Map<String, Object> searchColdArchives(String query, String yearFilter, String resultFilter, int limit) {
         long startNs = System.nanoTime();
@@ -467,7 +673,6 @@ public class VisionArchiveService {
                         .filter(Files::isRegularFile)
                         .filter(p -> p.getFileName().toString().toLowerCase(Locale.ROOT).endsWith(".json.gz"))
                         .sorted((a, b) -> {
-                            // Prioritize cold-archive files first, then newest modified
                             boolean aCold = a.toString().contains("cold-archive");
                             boolean bCold = b.toString().contains("cold-archive");
                             if (aCold != bCold) return aCold ? -1 : 1;
@@ -483,7 +688,6 @@ public class VisionArchiveService {
             }
         }
 
-        // Collect available years from folder/file paths
         for (Path p : archiveFiles) {
             String rel = backupRoot.relativize(p).toString().replace("\\", "/");
             for (String part : rel.split("/")) {
@@ -506,61 +710,77 @@ public class VisionArchiveService {
             }
             filesScanned++;
             try (InputStream fis = Files.newInputStream(gzFile);
-                 GZIPInputStream gzis = new GZIPInputStream(fis)) {
-                JsonNode root = objectMapper.readTree(gzis);
-                JsonNode inspections = root != null ? root.get("inspections") : null;
-                if (inspections == null || !inspections.isArray()) continue;
+                 BufferedInputStream bis = new BufferedInputStream(fis, 65536);
+                 GZIPInputStream gzis = new GZIPInputStream(bis, 65536);
+                 JsonParser parser = objectMapper.getFactory().createParser(gzis)) {
 
-                for (JsonNode node : inspections) {
-                    recordsScanned++;
-                    String dm = textOrEmpty(node, "dataMatrix");
-                    String partId = textOrEmpty(node, "partId");
-                    String overall = textOrEmpty(node, "overallResult");
-                    String operator = textOrEmpty(node, "operatorName");
-                    String shift = textOrEmpty(node, "shiftName");
-                    String priorNc = textOrEmpty(node, "priorNcCode");
-                    String inspectedAt = textOrEmpty(node, "inspectedAt");
-                    int attempt = node.has("scanAttempt") ? node.get("scanAttempt").asInt(1) : 1;
+                parser.setCodec(objectMapper);
+                if (parser.nextToken() != JsonToken.START_OBJECT) {
+                    continue;
+                }
 
-                    if (!yr.isEmpty() && !inspectedAt.startsWith(yr)) {
-                        continue;
-                    }
-                    if (!resFilter.isEmpty() && !"ALL".equals(resFilter) && !overall.equalsIgnoreCase(resFilter)) {
-                        continue;
-                    }
-                    if (!q.isEmpty()) {
-                        boolean hit = dm.toLowerCase(Locale.ROOT).contains(q)
-                                || partId.toLowerCase(Locale.ROOT).contains(q)
-                                || operator.toLowerCase(Locale.ROOT).contains(q)
-                                || shift.toLowerCase(Locale.ROOT).contains(q)
-                                || priorNc.toLowerCase(Locale.ROOT).contains(q);
-                        if (!hit) continue;
-                    }
+                while (parser.nextToken() != JsonToken.END_OBJECT) {
+                    String fieldName = parser.currentName();
+                    JsonToken valToken = parser.nextToken();
+                    if ("inspections".equals(fieldName) && valToken == JsonToken.START_ARRAY) {
+                        while (parser.nextToken() != JsonToken.END_ARRAY) {
+                            JsonNode node = objectMapper.readTree(parser);
+                            if (node == null || !node.isObject()) continue;
 
-                    String dedupeKey = dm + "|" + inspectedAt + "|" + attempt + "|" + partId;
-                    if (!seenKeys.add(dedupeKey)) {
-                        continue;
-                    }
+                            recordsScanned++;
+                            String dm = textOrEmpty(node, "dataMatrix");
+                            String partId = textOrEmpty(node, "partId");
+                            String overall = textOrEmpty(node, "overallResult");
+                            String operator = textOrEmpty(node, "operatorName");
+                            String shift = textOrEmpty(node, "shiftName");
+                            String priorNc = textOrEmpty(node, "priorNcCode");
+                            String inspectedAt = textOrEmpty(node, "inspectedAt");
+                            int attempt = node.has("scanAttempt") ? node.get("scanAttempt").asInt(1) : 1;
 
-                    if (matches.size() >= safeLimit) {
-                        truncated = true;
-                        break;
-                    }
+                            if (!yr.isEmpty() && !inspectedAt.startsWith(yr)) {
+                                continue;
+                            }
+                            if (!resFilter.isEmpty() && !"ALL".equals(resFilter) && !overall.equalsIgnoreCase(resFilter)) {
+                                continue;
+                            }
+                            if (!q.isEmpty()) {
+                                boolean hit = dm.toLowerCase(Locale.ROOT).contains(q)
+                                        || partId.toLowerCase(Locale.ROOT).contains(q)
+                                        || operator.toLowerCase(Locale.ROOT).contains(q)
+                                        || shift.toLowerCase(Locale.ROOT).contains(q)
+                                        || priorNc.toLowerCase(Locale.ROOT).contains(q);
+                                if (!hit) continue;
+                            }
 
-                    Map<String, Object> row = new LinkedHashMap<>();
-                    row.put("partId", partId);
-                    row.put("dataMatrix", dm);
-                    row.put("overallResult", overall);
-                    row.put("inspectedAt", inspectedAt);
-                    row.put("defectsFound", node.has("defectsFound") ? node.get("defectsFound").asInt(0) : 0);
-                    row.put("operatorName", operator);
-                    row.put("shiftName", shift);
-                    row.put("scanAttempt", attempt);
-                    row.put("isRepeatNc", node.has("isRepeatNc") && node.get("isRepeatNc").asBoolean(false));
-                    row.put("priorNcCode", priorNc.isEmpty() ? null : priorNc);
-                    row.put("sourceArchive", rel);
-                    row.put("isColdArchive", rel.contains("cold-archive"));
-                    matches.add(row);
+                            String dedupeKey = dm + "|" + inspectedAt + "|" + attempt + "|" + partId;
+                            if (!seenKeys.add(dedupeKey)) {
+                                continue;
+                            }
+
+                            if (matches.size() >= safeLimit) {
+                                truncated = true;
+                                break;
+                            }
+
+                            Map<String, Object> row = new LinkedHashMap<>();
+                            row.put("partId", partId);
+                            row.put("dataMatrix", dm);
+                            row.put("overallResult", overall);
+                            row.put("inspectedAt", inspectedAt);
+                            row.put("defectsFound", node.has("defectsFound") ? node.get("defectsFound").asInt(0) : 0);
+                            row.put("operatorName", operator);
+                            row.put("shiftName", shift);
+                            row.put("scanAttempt", attempt);
+                            row.put("isRepeatNc", node.has("isRepeatNc") && node.get("isRepeatNc").asBoolean(false));
+                            row.put("priorNcCode", priorNc.isEmpty() ? null : priorNc);
+                            row.put("sourceArchive", rel);
+                            row.put("isColdArchive", rel.contains("cold-archive"));
+                            matches.add(row);
+                        }
+                        if (truncated) break;
+                    } else {
+                        parser.skipChildren();
+                    }
                 }
             } catch (Exception ex) {
                 log.warn("Skipping unreadable archive {} during search: {}", rel, ex.getMessage());
@@ -568,7 +788,6 @@ public class VisionArchiveService {
             if (truncated) break;
         }
 
-        // Sort newest inspectedAt first
         matches.sort((a, b) -> String.valueOf(b.get("inspectedAt")).compareTo(String.valueOf(a.get("inspectedAt"))));
 
         long durationMs = Math.max(1, (System.nanoTime() - startNs) / 1_000_000L);
@@ -634,7 +853,7 @@ public class VisionArchiveService {
         out.put("backupDir", backupRoot.toString());
         out.put("totalFiles", files.size());
         out.put("totalSizeBytes", totalBytes);
-        out.put("schedule", "Daily at 02:00 AM IST + On-Demand Cold Rotation");
+        out.put("schedule", "Daily at 02:00 AM IST + Monthly Cold Rotation");
         out.put("files", files);
         return out;
     }
@@ -652,10 +871,8 @@ public class VisionArchiveService {
     }
 
     /**
-     * Safe, idempotent recovery from a stored .json.gz (or .json) backup archive on the server.
-     * Skips records that already exist so newer data is never overwritten or duplicated.
+     * Safe, idempotent streaming recovery from a stored .json.gz (or .json) backup archive on the server.
      */
-    @Transactional
     public Map<String, Object> restoreFromArchivePath(String relativePath) throws IOException {
         Path file = resolveArchiveForDownload(relativePath);
         try (InputStream fis = Files.newInputStream(file)) {
@@ -664,66 +881,138 @@ public class VisionArchiveService {
     }
 
     /**
-     * Safe, idempotent recovery from an uploaded .json.gz (or .json) backup file (e.g. from PC / USB / NAS).
+     * 1M+ Scale Zero-OOM Streaming Recovery:
+     * Streams JSON arrays directly from GZIP/JSON stream in 250-row DB batches using indexed existence
+     * checks — never reads the entire archive into byte[]/JsonNode and never loads existing tables into RAM.
      */
-    @Transactional
     public Map<String, Object> restoreFromStream(InputStream rawStream, String filename) throws IOException {
-        String lower = filename != null ? filename.toLowerCase() : "";
+        String lower = filename != null ? filename.toLowerCase(Locale.ROOT) : "";
         if (!lower.endsWith(".json.gz") && !lower.endsWith(".gz") && !lower.endsWith(".json")) {
             throw new IllegalArgumentException("Please select a .json.gz or .json backup archive file.");
         }
 
-        byte[] jsonBytes;
-        try (InputStream is = (lower.endsWith(".gz") ? new GZIPInputStream(rawStream) : rawStream)) {
-            jsonBytes = is.readAllBytes();
-        }
+        // Only map FAIL inspections (typically 1-5% of total) so NC FK links remain intact with minimal RAM
+        Map<UUID, UUID> failedOldToNewInspectionId = new HashMap<>();
 
-        JsonNode root = objectMapper.readTree(jsonBytes);
-        if (root == null || !root.isObject()) {
-            throw new IllegalArgumentException("Invalid backup archive format.");
-        }
+        long[] counters = new long[8];
+        // 0: restoredInsp, 1: skippedInsp, 2: restoredNc, 3: skippedNc, 4: restoredSess, 5: skippedSess, 6: restoredDisp, 7: skippedDisp
 
-        // Build fast dedupe keys from current PostgreSQL records
-        Map<String, UUID> existingInspectionKeyToId = new HashMap<>();
-        for (VisionInspectionResult existing : resultRepository.findAllByOrderByCreatedAtDesc()) {
-            existingInspectionKeyToId.put(
-                    inspectionDedupeKey(existing.getDataMatrix(), existing.getInspectedAt(), existing.getScanAttempt(), existing.getPartId()),
-                    existing.getId()
-            );
-        }
+        try (BufferedInputStream bis = new BufferedInputStream(rawStream, 65536);
+             InputStream decoded = lower.endsWith(".gz") ? new GZIPInputStream(bis, 65536) : bis;
+             JsonParser parser = objectMapper.getFactory().createParser(decoded)) {
 
-        Set<String> existingNcCodes = new HashSet<>();
-        for (VisionNcEscalation nc : escalationRepository.findAllByOrderByEscalatedAtDesc()) {
-            if (nc.getNcCode() != null) existingNcCodes.add(nc.getNcCode());
-        }
+            parser.setCodec(objectMapper);
+            if (parser.nextToken() != JsonToken.START_OBJECT) {
+                throw new IllegalArgumentException("Invalid backup archive format.");
+            }
 
-        Set<String> existingSessionKeys = new HashSet<>();
-        for (VisionNfcShiftSession s : shiftSessionRepository.findTop100ByOrderByTappedInAtDesc()) {
-            existingSessionKeys.add(sessionDedupeKey(s.getNfcUid(), s.getTappedInAt(), s.getShiftName()));
-        }
+            while (parser.nextToken() != JsonToken.END_OBJECT) {
+                String fieldName = parser.currentName();
+                JsonToken valToken = parser.nextToken();
 
-        Map<UUID, UUID> oldToNewInspectionId = new HashMap<>();
-
-        int restoredInspections = 0;
-        int skippedInspections = 0;
-        int restoredEscalations = 0;
-        int skippedEscalations = 0;
-        int restoredSessions = 0;
-        int skippedSessions = 0;
-
-        JsonNode inspectionsNode = root.get("inspections");
-        if (inspectionsNode != null && inspectionsNode.isArray()) {
-            for (JsonNode item : inspectionsNode) {
-                VisionInspectionResult rec = objectMapper.treeToValue(item, VisionInspectionResult.class);
-                UUID oldId = rec.getId();
-                String key = inspectionDedupeKey(rec.getDataMatrix(), rec.getInspectedAt(), rec.getScanAttempt(), rec.getPartId());
-                if (existingInspectionKeyToId.containsKey(key)) {
-                    if (oldId != null) {
-                        oldToNewInspectionId.put(oldId, existingInspectionKeyToId.get(key));
+                if ("inspections".equals(fieldName) && valToken == JsonToken.START_ARRAY) {
+                    List<VisionInspectionResult> batch = new ArrayList<>(RESTORE_BATCH_SIZE);
+                    while (parser.nextToken() != JsonToken.END_ARRAY) {
+                        VisionInspectionResult rec = objectMapper.readValue(parser, VisionInspectionResult.class);
+                        if (rec != null) batch.add(rec);
+                        if (batch.size() >= RESTORE_BATCH_SIZE) {
+                            persistInspectionRestoreBatch(batch, failedOldToNewInspectionId, counters);
+                            batch.clear();
+                        }
                     }
-                    skippedInspections++;
+                    if (!batch.isEmpty()) {
+                        persistInspectionRestoreBatch(batch, failedOldToNewInspectionId, counters);
+                        batch.clear();
+                    }
+                } else if ("ncEscalations".equals(fieldName) && valToken == JsonToken.START_ARRAY) {
+                    List<VisionNcEscalation> batch = new ArrayList<>(RESTORE_BATCH_SIZE);
+                    while (parser.nextToken() != JsonToken.END_ARRAY) {
+                        VisionNcEscalation nc = objectMapper.readValue(parser, VisionNcEscalation.class);
+                        if (nc != null) batch.add(nc);
+                        if (batch.size() >= RESTORE_BATCH_SIZE) {
+                            persistEscalationRestoreBatch(batch, failedOldToNewInspectionId, counters);
+                            batch.clear();
+                        }
+                    }
+                    if (!batch.isEmpty()) {
+                        persistEscalationRestoreBatch(batch, failedOldToNewInspectionId, counters);
+                        batch.clear();
+                    }
+                } else if ("shiftSessions".equals(fieldName) && valToken == JsonToken.START_ARRAY) {
+                    List<VisionNfcShiftSession> batch = new ArrayList<>(RESTORE_BATCH_SIZE);
+                    while (parser.nextToken() != JsonToken.END_ARRAY) {
+                        VisionNfcShiftSession s = objectMapper.readValue(parser, VisionNfcShiftSession.class);
+                        if (s != null) batch.add(s);
+                        if (batch.size() >= RESTORE_BATCH_SIZE) {
+                            persistSessionRestoreBatch(batch, counters);
+                            batch.clear();
+                        }
+                    }
+                    if (!batch.isEmpty()) {
+                        persistSessionRestoreBatch(batch, counters);
+                        batch.clear();
+                    }
+                } else if ("dispatchScans".equals(fieldName) && valToken == JsonToken.START_ARRAY) {
+                    List<VisionDispatchScan> batch = new ArrayList<>(RESTORE_BATCH_SIZE);
+                    while (parser.nextToken() != JsonToken.END_ARRAY) {
+                        VisionDispatchScan d = objectMapper.readValue(parser, VisionDispatchScan.class);
+                        if (d != null) batch.add(d);
+                        if (batch.size() >= RESTORE_BATCH_SIZE) {
+                            persistDispatchRestoreBatch(batch, counters);
+                            batch.clear();
+                        }
+                    }
+                    if (!batch.isEmpty()) {
+                        persistDispatchRestoreBatch(batch, counters);
+                        batch.clear();
+                    }
+                } else {
+                    parser.skipChildren();
+                }
+            }
+        }
+
+        long skippedTotal = counters[1] + counters[3] + counters[5] + counters[7];
+        Map<String, Object> out = new LinkedHashMap<>();
+        out.put("sourceFile", filename);
+        out.put("restoredInspections", counters[0]);
+        out.put("skippedInspections", counters[1]);
+        out.put("restoredEscalations", counters[2]);
+        out.put("skippedEscalations", counters[3]);
+        out.put("restoredSessions", counters[4]);
+        out.put("skippedSessions", counters[5]);
+        out.put("restoredDispatchScans", counters[6]);
+        out.put("skippedDispatchScans", counters[7]);
+        out.put("message", String.format(
+                "Recovery complete from %s: restored %d inspections, %d NC escalations, %d shift sessions, %d dispatch scans (skipped %d already-existing records).",
+                filename, counters[0], counters[2], counters[4], counters[6], skippedTotal
+        ));
+        return out;
+    }
+
+    private void persistInspectionRestoreBatch(
+            List<VisionInspectionResult> batch,
+            Map<UUID, UUID> failedOldToNewId,
+            long[] counters
+    ) {
+        txTemplate.executeWithoutResult(status -> {
+            for (VisionInspectionResult rec : batch) {
+                UUID oldId = rec.getId();
+                String dm = rec.getDataMatrix() != null ? rec.getDataMatrix() : rec.getPartId();
+                int attempt = rec.getScanAttempt() != null ? rec.getScanAttempt() : 1;
+                Optional<VisionInspectionResult> existing = resultRepository
+                        .findFirstByDataMatrixIgnoreCaseAndInspectedAtAndScanAttemptAndPartId(
+                                dm, rec.getInspectedAt(), attempt, rec.getPartId()
+                        );
+                if (existing.isPresent()) {
+                    if (oldId != null && "FAIL".equalsIgnoreCase(rec.getOverallResult())
+                            && failedOldToNewId.size() < MAX_FAILED_ID_MAP_SIZE) {
+                        failedOldToNewId.put(oldId, existing.get().getId());
+                    }
+                    counters[1]++;
                     continue;
                 }
+
                 rec.setId(null);
                 rec.setSnapshotBase64(null);
                 if (rec.getCheckpoints() != null) {
@@ -733,27 +1022,33 @@ public class VisionArchiveService {
                     }
                 }
                 VisionInspectionResult saved = resultRepository.save(rec);
-                if (oldId != null && saved.getId() != null) {
-                    oldToNewInspectionId.put(oldId, saved.getId());
+                if (oldId != null && saved.getId() != null
+                        && "FAIL".equalsIgnoreCase(rec.getOverallResult())
+                        && failedOldToNewId.size() < MAX_FAILED_ID_MAP_SIZE) {
+                    failedOldToNewId.put(oldId, saved.getId());
                 }
-                existingInspectionKeyToId.put(key, saved.getId());
-                restoredInspections++;
+                counters[0]++;
             }
-        }
-        resultRepository.flush();
+            postgresEntityManager.flush();
+            postgresEntityManager.clear();
+        });
+    }
 
-        JsonNode escalationsNode = root.get("ncEscalations");
-        if (escalationsNode != null && escalationsNode.isArray()) {
-            for (JsonNode item : escalationsNode) {
-                VisionNcEscalation nc = objectMapper.treeToValue(item, VisionNcEscalation.class);
-                if (nc.getNcCode() == null || existingNcCodes.contains(nc.getNcCode())) {
-                    skippedEscalations++;
+    private void persistEscalationRestoreBatch(
+            List<VisionNcEscalation> batch,
+            Map<UUID, UUID> failedOldToNewId,
+            long[] counters
+    ) {
+        txTemplate.executeWithoutResult(status -> {
+            for (VisionNcEscalation nc : batch) {
+                if (nc.getNcCode() == null || escalationRepository.existsByNcCode(nc.getNcCode())) {
+                    counters[3]++;
                     continue;
                 }
                 nc.setId(null);
                 nc.setDefectImageBase64(null);
                 if (nc.getInspectionResultId() != null) {
-                    UUID mappedId = oldToNewInspectionId.get(nc.getInspectionResultId());
+                    UUID mappedId = failedOldToNewId.get(nc.getInspectionResultId());
                     if (mappedId != null) {
                         nc.setInspectionResultId(mappedId);
                     } else if (!resultRepository.existsById(nc.getInspectionResultId())) {
@@ -761,72 +1056,70 @@ public class VisionArchiveService {
                     }
                 }
                 escalationRepository.save(nc);
-                existingNcCodes.add(nc.getNcCode());
-                restoredEscalations++;
+                counters[2]++;
             }
-        }
+            postgresEntityManager.flush();
+            postgresEntityManager.clear();
+        });
+    }
 
-        JsonNode sessionsNode = root.get("shiftSessions");
-        if (sessionsNode != null && sessionsNode.isArray()) {
-            for (JsonNode item : sessionsNode) {
-                VisionNfcShiftSession s = objectMapper.treeToValue(item, VisionNfcShiftSession.class);
-                String key = sessionDedupeKey(s.getNfcUid(), s.getTappedInAt(), s.getShiftName());
-                if (existingSessionKeys.contains(key)) {
-                    skippedSessions++;
+    private void persistSessionRestoreBatch(List<VisionNfcShiftSession> batch, long[] counters) {
+        txTemplate.executeWithoutResult(status -> {
+            for (VisionNfcShiftSession s : batch) {
+                if (s.getNfcUid() != null && s.getTappedInAt() != null && s.getShiftName() != null
+                        && shiftSessionRepository.existsByNfcUidAndTappedInAtAndShiftName(
+                                s.getNfcUid(), s.getTappedInAt(), s.getShiftName())) {
+                    counters[5]++;
                     continue;
                 }
                 s.setId(null);
                 shiftSessionRepository.save(s);
-                existingSessionKeys.add(key);
-                restoredSessions++;
+                counters[4]++;
             }
-        }
+            postgresEntityManager.flush();
+            postgresEntityManager.clear();
+        });
+    }
 
-        Map<String, Object> out = new LinkedHashMap<>();
-        out.put("sourceFile", filename);
-        out.put("restoredInspections", restoredInspections);
-        out.put("skippedInspections", skippedInspections);
-        out.put("restoredEscalations", restoredEscalations);
-        out.put("skippedEscalations", skippedEscalations);
-        out.put("restoredSessions", restoredSessions);
-        out.put("skippedSessions", skippedSessions);
-        out.put("message", String.format(
-                "Recovery complete from %s: restored %d inspections, %d NC escalations, %d shift sessions (skipped %d already-existing records).",
-                filename,
-                restoredInspections,
-                restoredEscalations,
-                restoredSessions,
-                skippedInspections + skippedEscalations + skippedSessions
+    private void persistDispatchRestoreBatch(List<VisionDispatchScan> batch, long[] counters) {
+        txTemplate.executeWithoutResult(status -> {
+            for (VisionDispatchScan d : batch) {
+                if (d.getDataMatrix() != null && d.getScannedAt() != null && d.getVerdict() != null
+                        && dispatchScanRepository.existsByDataMatrixIgnoreCaseAndScannedAtAndVerdict(
+                                d.getDataMatrix(), d.getScannedAt(), d.getVerdict())) {
+                    counters[7]++;
+                    continue;
+                }
+                d.setId(null);
+                dispatchScanRepository.save(d);
+                counters[6]++;
+            }
+            postgresEntityManager.flush();
+            postgresEntityManager.clear();
+        });
+    }
+
+    private void writeInspectionCsvRow(BufferedWriter w, VisionInspectionResult r) throws IOException {
+        w.write(String.join(",",
+                csvCell(r.getInspectedAt()),
+                csvCell(r.getPartId()),
+                csvCell(r.getDataMatrix()),
+                csvCell(r.getScanAttempt()),
+                csvCell(r.getIsRepeatNc()),
+                csvCell(r.getPriorNcCode()),
+                csvCell(r.getOperatorName()),
+                csvCell(r.getShiftName()),
+                csvCell(r.getOverallResult()),
+                csvCell(r.getDefectsFound())
         ));
-        return out;
+        w.write("\n");
     }
 
-    private String inspectionDedupeKey(String dm, OffsetDateTime inspectedAt, Integer attempt, String partId) {
-        return String.valueOf(dm) + "|" + String.valueOf(inspectedAt) + "|" + String.valueOf(attempt) + "|" + String.valueOf(partId);
-    }
-
-    private String sessionDedupeKey(String nfcUid, OffsetDateTime tappedInAt, String shiftName) {
-        return String.valueOf(nfcUid) + "|" + String.valueOf(tappedInAt) + "|" + String.valueOf(shiftName);
-    }
-
-    private void writeInspectionsCsv(Path csvPath, List<VisionInspectionResult> results) throws IOException {
-        try (BufferedWriter w = Files.newBufferedWriter(csvPath, StandardCharsets.UTF_8)) {
-            w.write("InspectedAt,PartId,DataMatrix,ScanAttempt,IsRepeatNc,PriorNcCode,Operator,Shift,OverallResult,DefectsFound\n");
-            for (VisionInspectionResult r : results) {
-                w.write(String.join(",",
-                        csvCell(r.getInspectedAt()),
-                        csvCell(r.getPartId()),
-                        csvCell(r.getDataMatrix()),
-                        csvCell(r.getScanAttempt()),
-                        csvCell(r.getIsRepeatNc()),
-                        csvCell(r.getPriorNcCode()),
-                        csvCell(r.getOperatorName()),
-                        csvCell(r.getShiftName()),
-                        csvCell(r.getOverallResult()),
-                        csvCell(r.getDefectsFound())
-                ));
-                w.write("\n");
-            }
+    private void moveAtomically(Path tmp, Path target) throws IOException {
+        try {
+            Files.move(tmp, target, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
+        } catch (AtomicMoveNotSupportedException e) {
+            Files.move(tmp, target, StandardCopyOption.REPLACE_EXISTING);
         }
     }
 
@@ -849,7 +1142,7 @@ public class VisionArchiveService {
         try {
             MessageDigest md = MessageDigest.getInstance("SHA-256");
             try (InputStream is = Files.newInputStream(file)) {
-                byte[] buf = new byte[8192];
+                byte[] buf = new byte[65536];
                 int read;
                 while ((read = is.read(buf)) != -1) {
                     md.update(buf, 0, read);

@@ -1,11 +1,29 @@
 name: pqc-suite
 
+x-logging: &default-logging
+  driver: "json-file"
+  options:
+    max-size: "20m"
+    max-file: "5"
+
 services:
-  # ─── PostgreSQL (Main Database) ───
+  # ─── PostgreSQL (Main Database — Tuned for 1M+ Inspections & 4M+ Checkpoints) ───
   pqc-pg:
     image: postgres:15
     container_name: pqc-pg-engine
-    command: -p 5444
+    command:
+      - "-p"
+      - "5444"
+      - "-c"
+      - "shared_buffers=256MB"
+      - "-c"
+      - "effective_cache_size=1GB"
+      - "-c"
+      - "work_mem=16MB"
+      - "-c"
+      - "maintenance_work_mem=128MB"
+      - "-c"
+      - "max_wal_size=2GB"
     environment:
       POSTGRES_DB: ppc_factory
       POSTGRES_USER: ppc_db_user
@@ -14,6 +32,7 @@ services:
       - "127.0.0.1:5444:5444"
     volumes:
       - pqc-pg-data:/var/lib/postgresql/data
+    logging: *default-logging
     restart: unless-stopped
 
   # ─── MySQL (Analytics Database) ───
@@ -28,6 +47,7 @@ services:
       - "127.0.0.1:3344:3344"
     volumes:
       - pqc-my-data:/var/lib/mysql
+    logging: *default-logging
     restart: unless-stopped
 
   # ─── Redis (WebSocket & Caching) ───
@@ -39,6 +59,7 @@ services:
       - "127.0.0.1:6399:6399"
     volumes:
       - pqc-cache-data:/data
+    logging: *default-logging
     restart: unless-stopped
 
   # ─── File Storage (MinIO Engine) ───
@@ -55,6 +76,7 @@ services:
       - "127.0.0.1:9111:9111"
     volumes:
       - pqc-storage-data:/data
+    logging: *default-logging
     restart: unless-stopped
 
   # ─── Java Backend (Spring Boot) ───
@@ -90,6 +112,7 @@ services:
       - "9091:9091"
     volumes:
       - ${HOST_VISION_BACKUP_DIR:-./backups/vision-archive}:/var/backups/ppc-vision
+    logging: *default-logging
     restart: unless-stopped
 
   # ─── React Frontend (Nginx) ───
@@ -103,6 +126,7 @@ services:
     ports:
       - "${UI_HTTP_PORT:-80}:9090"
       - "9090:9090"
+    logging: *default-logging
     restart: unless-stopped
 
   # ─── Python Optical Vision Engine (Linux Host USB Hub · 1..4 mvBlueFOX Cameras) ───
@@ -135,6 +159,7 @@ services:
       - ./cv-inspection/models:/app/models
       - ./cv-inspection/dataset:/app/dataset
       - ./cv-inspection/inspection_logs:/app/inspection_logs
+    logging: *default-logging
     restart: unless-stopped
 
 volumes:

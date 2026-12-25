@@ -40,8 +40,13 @@ spring:
 
   servlet:
     multipart:
-      max-file-size: 50MB
-      max-request-size: 50MB
+      max-file-size: 512MB
+      max-request-size: 512MB
+
+  task:
+    scheduling:
+      pool:
+        size: 4
 
   flyway:
     enabled: true

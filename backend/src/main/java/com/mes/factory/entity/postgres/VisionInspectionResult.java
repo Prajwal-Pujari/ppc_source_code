@@ -13,6 +13,7 @@ import lombok.Builder;
 import lombok.Getter;
 import lombok.NoArgsConstructor;
 import lombok.Setter;
+import org.hibernate.annotations.BatchSize;
 import org.hibernate.annotations.CreationTimestamp;
 import org.hibernate.annotations.UpdateTimestamp;
 import org.hibernate.annotations.UuidGenerator;
@@ -96,6 +97,7 @@ public class VisionInspectionResult {
     private OffsetDateTime updatedAt;
 
     @OneToMany(mappedBy = "result", cascade = CascadeType.ALL, orphanRemoval = true, fetch = jakarta.persistence.FetchType.EAGER)
+    @BatchSize(size = 100)
     @Builder.Default
     private List<VisionInspectionCheckpoint> checkpoints = new ArrayList<>();
 }

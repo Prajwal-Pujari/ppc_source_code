@@ -30,4 +30,4 @@ COPY --from=builder /app/target/*.jar app.jar
 
 EXPOSE 9091
 
-ENTRYPOINT ["java", "-jar", "app.jar"]
+ENTRYPOINT ["sh", "-c", "java -XX:+UseG1GC -XX:MaxRAMPercentage=65.0 -XX:InitialRAMPercentage=20.0 -jar app.jar"]

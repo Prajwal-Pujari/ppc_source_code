@@ -921,51 +921,29 @@ public class VisionService {
     }
 
     // -------------------------------------------------------------------------
-    // Queries & KPI Reports
+    // Queries & KPI Reports (1M+ Scale Safe — Indexed SQL LIMIT, Zero findAll)
     // -------------------------------------------------------------------------
     public List<VisionInspectionResult> listResults(Boolean repeatNcOnly, String search) {
-        List<VisionInspectionResult> list;
-        if (Boolean.TRUE.equals(repeatNcOnly)) {
-            list = resultRepository.findByIsRepeatNcTrueOrderByCreatedAtDesc();
-        } else if (search != null && !search.isBlank()) {
-            list = resultRepository.findAllByOrderByCreatedAtDesc();
-        } else {
-            list = resultRepository.findTop250ByOrderByCreatedAtDesc();
+        boolean repeatOnly = Boolean.TRUE.equals(repeatNcOnly);
+        String q = (search == null) ? "" : search.trim().toLowerCase(Locale.ROOT);
+        if (q.isEmpty()) {
+            return repeatOnly
+                    ? resultRepository.findTop250ByIsRepeatNcTrueOrderByCreatedAtDesc()
+                    : resultRepository.findTop250ByOrderByCreatedAtDesc();
         }
-
-        if (search != null && !search.isBlank()) {
-            String q = search.trim().toLowerCase();
-            return list.stream().filter(r ->
-                    (r.getDataMatrix() != null && r.getDataMatrix().toLowerCase().contains(q)) ||
-                    (r.getPartId() != null && r.getPartId().toLowerCase().contains(q)) ||
-                    (r.getOperatorName() != null && r.getOperatorName().toLowerCase().contains(q)) ||
-                    (r.getPriorNcCode() != null && r.getPriorNcCode().toLowerCase().contains(q))
-            ).collect(Collectors.toList());
-        }
-        return list;
+        return resultRepository.searchTop250(repeatOnly, "%" + q + "%");
     }
 
     public List<VisionNcEscalation> listEscalations(String status, Boolean repeatOnly, String search) {
-        List<VisionNcEscalation> list = (status != null && !status.isBlank() && !"ALL".equalsIgnoreCase(status))
-                ? escalationRepository.findByStatusOrderByEscalatedAtDesc(status.trim().toUpperCase())
-                : escalationRepository.findAllByOrderByEscalatedAtDesc();
-
-        if (Boolean.TRUE.equals(repeatOnly)) {
-            list = list.stream()
-                    .filter(e -> e.getRepeatScanCount() != null && e.getRepeatScanCount() > 0)
-                    .collect(Collectors.toList());
+        String normStatus = (status == null || status.isBlank() || "ALL".equalsIgnoreCase(status))
+                ? ""
+                : status.trim().toUpperCase(Locale.ROOT);
+        boolean repOnly = Boolean.TRUE.equals(repeatOnly);
+        String q = (search == null) ? "" : search.trim().toLowerCase(Locale.ROOT);
+        if (normStatus.isEmpty() && !repOnly && q.isEmpty()) {
+            return escalationRepository.findTop300ByOrderByEscalatedAtDesc();
         }
-
-        if (search != null && !search.isBlank()) {
-            String q = search.trim().toLowerCase();
-            list = list.stream().filter(e ->
-                    (e.getNcCode() != null && e.getNcCode().toLowerCase().contains(q)) ||
-                    (e.getDataMatrix() != null && e.getDataMatrix().toLowerCase().contains(q)) ||
-                    (e.getMissingOperationName() != null && e.getMissingOperationName().toLowerCase().contains(q)) ||
-                    (e.getOperatorName() != null && e.getOperatorName().toLowerCase().contains(q))
-            ).collect(Collectors.toList());
-        }
-        return list;
+        return escalationRepository.searchTop300(normStatus, repOnly, q.isEmpty() ? "" : "%" + q + "%");
     }
 
     // -------------------------------------------------------------------------
